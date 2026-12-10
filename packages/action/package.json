@@ -1,7 +1,7 @@
 {
-  "name": "@newleaf/action",
+  "name": "newleaf-action",
   "version": "0.0.1",
-  "description": "GitHub Action wrapper over @newleaf/core",
+  "description": "GitHub Action wrapper over newleaf-core",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -11,6 +11,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@newleaf/core": "workspace:*"
+    "newleaf-core": "workspace:*"
   }
 }

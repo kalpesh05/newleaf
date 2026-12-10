@@ -1,6 +1,6 @@
 # Writing an Upgrade Pack
 
-Every framework and runtime rule lives in `packs/<pack-id>/`, never hard-coded in `@newleaf/core`.
+Every framework and runtime rule lives in `packs/<pack-id>/`, never hard-coded in `newleaf-core`.
 
 ## Scaffold & Test
 

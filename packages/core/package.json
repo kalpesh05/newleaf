@@ -1,5 +1,5 @@
 {
-  "name": "@newleaf/core",
+  "name": "newleaf-core",
   "version": "0.0.1",
   "description": "Core engine for NewLeaf: safe, verified upgrades and migrations for JS/TS projects",
   "type": "module",

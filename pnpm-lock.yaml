@@ -38,18 +38,18 @@ importers:
 
   packages/action:
     dependencies:
-      '@newleaf/core':
+      newleaf-core:
         specifier: workspace:*
         version: link:../core
 
   packages/cli:
     dependencies:
-      '@newleaf/core':
-        specifier: workspace:*
-        version: link:../core
       commander:
         specifier: ^13.1.0
         version: 13.1.0
+      newleaf-core:
+        specifier: workspace:*
+        version: link:../core
 
   packages/core:
     dependencies:
@@ -72,7 +72,7 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.11.0
         version: 1.32.2(zod@3.25.76)
-      '@newleaf/core':
+      newleaf-core:
         specifier: workspace:*
         version: link:../core
       zod:

@@ -15,7 +15,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@newleaf/core": "workspace:*",
+    "newleaf-core": "workspace:*",
     "commander": "^13.1.0"
   }
 }

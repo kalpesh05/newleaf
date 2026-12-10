@@ -9,7 +9,7 @@ import {
   runApply,
   runPlan,
   runScan,
-} from "@newleaf/core";
+} from "newleaf-core";
 import { z } from "zod";
 
 export async function executeApplyStepTool(args: {

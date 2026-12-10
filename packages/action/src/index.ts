@@ -1,6 +1,6 @@
 import { appendFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { renderPlanTerminal, renderScanMarkdown, runApply, runPlan, runScan } from "@newleaf/core";
+import { renderPlanTerminal, renderScanMarkdown, runApply, runPlan, runScan } from "newleaf-core";
 
 export interface ActionInputs {
   mode: "scan" | "plan" | "apply";
