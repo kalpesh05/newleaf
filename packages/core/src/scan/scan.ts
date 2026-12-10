@@ -5,6 +5,7 @@ import { parseLockfile } from "../data/lockfile.js";
 import { HttpOsvClient, type OsvClient } from "../data/osv.js";
 import { HttpRegistryClient, type RegistryClient } from "../data/registry.js";
 import { detectProject } from "../project/detect.js";
+import { ensureNewLeafGitignored } from "../project/gitignore.js";
 import type { AuditInventoryItem, DependencyInfo, ScanResult } from "../types.js";
 import { discoverPaths } from "./paths.js";
 import { buildExposureSummary, scoreFindings } from "./risk.js";
@@ -33,6 +34,7 @@ export async function runScan(options: RunScanOptions): Promise<ScanResult> {
   const eolClient = options.eolClient ?? new HttpEndOfLifeClient({ cache, offline });
 
   progress?.("Detecting project and lockfile...");
+  await ensureNewLeafGitignored(options.projectRoot);
   const { context, packageJson, stacks } = await detectProject(options.projectRoot);
   const baseDeps = await parseLockfile(context.root, context.packageManager, packageJson);
 

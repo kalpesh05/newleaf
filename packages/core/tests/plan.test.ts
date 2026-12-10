@@ -265,4 +265,59 @@ describe("planner", () => {
     expect(plan.steps[1]?.packId).toBe("generic-major");
     expect(plan.steps[1]?.dependencyChanges).toEqual([{ name: "jsonwebtoken", to: "^9.0.2" }]);
   });
+
+  it("groups same-scope major updates into a single step in --all", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-scope-group-"));
+    try {
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "scope-group",
+          version: "1.0.0",
+          devDependencies: { "@babel/cli": "^7.0.0", "@babel/core": "^7.0.0" },
+        }),
+      );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify({
+          name: "scope-group",
+          lockfileVersion: 3,
+          packages: {
+            "": { name: "scope-group" },
+            "node_modules/@babel/cli": { version: "7.28.0", dev: true },
+            "node_modules/@babel/core": { version: "7.28.0", dev: true },
+          },
+        }),
+      );
+
+      const plan = await runPlan({
+        projectRoot: dir,
+        all: true,
+        packDirs: [PACKS_DIR],
+        scanOptions: {
+          registryClient: {
+            getPackageSummary: (name) =>
+              Promise.resolve({
+                name,
+                latest: "8.1.5",
+                latestPublishedAt: "2026-10-01T00:00:00Z",
+                hasProvenance: true,
+                installScripts: [],
+                maintainersChanged: false,
+              }),
+          },
+          osvClient: OFFLINE_MOCKS.osvClient,
+          eolClient: OFFLINE_MOCKS.eolClient,
+        },
+        writePlan: false,
+        now: FIXED_NOW,
+      });
+
+      expect(plan.steps).toHaveLength(1);
+      expect(plan.steps[0]?.packId).toBe("generic-major-group");
+      expect(plan.steps[0]?.dependencyChanges).toHaveLength(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

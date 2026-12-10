@@ -56,7 +56,10 @@ export function discoverPaths(
     });
   }
 
-  if (stackIds.has("express") && project.language !== "ts") {
+  const expressProdDep = dependencies.some((d) => d.name === "express" && d.kind === "dep");
+  const isFrontendApp = stackIds.has("react") || stackIds.has("nextjs");
+
+  if (stackIds.has("express") && expressProdDep && !isFrontendApp && project.language !== "ts") {
     paths.push({
       id: "migrate-express-ts",
       title: "Migrate Express JavaScript Server to TypeScript",
@@ -69,7 +72,7 @@ export function discoverPaths(
     });
   }
 
-  if (stackIds.has("express") && !stackIds.has("nestjs")) {
+  if (stackIds.has("express") && expressProdDep && !isFrontendApp && !stackIds.has("nestjs")) {
     paths.push({
       id: "migrate-express-nestjs",
       title: "Migrate Express Backend to NestJS (Guided Slices)",

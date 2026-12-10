@@ -208,6 +208,39 @@ describe("newleaf scan engine", () => {
     }
   });
 
+  it("does not suggest backend Express migrations on React frontend apps", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-fe-express-"));
+    try {
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "react-fe",
+          version: "1.0.0",
+          dependencies: { react: "^18.2.0" },
+          devDependencies: { express: "^4.18.2" },
+        }),
+      );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify({
+          name: "react-fe",
+          lockfileVersion: 3,
+          packages: {
+            "": { name: "react-fe" },
+            "node_modules/react": { version: "18.2.0" },
+            "node_modules/express": { version: "4.18.2", dev: true },
+          },
+        }),
+      );
+      const result = await runScan({ projectRoot: dir, offline: true });
+      const pathIds = result.suggestedPaths.map((p) => p.id);
+      expect(pathIds).not.toContain("migrate-express-nestjs");
+      expect(pathIds).not.toContain("migrate-express-ts");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("throws E_NO_LOCKFILE when no lockfile exists", async () => {
     const dir = await mkdtemp(join(tmpdir(), "newleaf-nolock-"));
     try {

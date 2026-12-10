@@ -204,6 +204,11 @@ function buildAllPackageSteps(
     }
   }
 
+  const majorGroups = new Map<
+    string,
+    { name: string; current: string; toVersion: string; rationale: string }[]
+  >();
+
   const directDeps = scan.dependencies.filter((d) => d.kind === "dep" || d.kind === "dev");
   for (const dep of directDeps) {
     const cur = semver.coerce(dep.current);
@@ -242,16 +247,47 @@ function buildAllPackageSteps(
     if (semver.major(selectedCoerced) === semver.major(cur)) {
       patchMinorChanges.push({ name: dep.name, to: `^${decision.selectedVersion}` });
     } else {
+      const scopeMatch = /^(@[^/]+)\//.exec(dep.name);
+      const groupKey = scopeMatch?.[1] ?? dep.name;
+      const list = majorGroups.get(groupKey) ?? [];
+      list.push({
+        name: dep.name,
+        current: dep.current,
+        toVersion: decision.selectedVersion,
+        rationale: decision.rationale,
+      });
+      majorGroups.set(groupKey, list);
+    }
+  }
+
+  for (const [groupKey, items] of majorGroups.entries()) {
+    const first = items[0];
+    if (!first) continue;
+    if (items.length === 1) {
       steps.push({
         id: "pending",
-        title: `Upgrade ${dep.name} ${dep.current} -> ${decision.selectedVersion}`,
+        title: `Upgrade ${first.name} ${first.current} -> ${first.toVersion}`,
         packId: "generic-major",
-        from: dep.current,
-        to: decision.selectedVersion,
-        dependencyChanges: [{ name: dep.name, to: `^${decision.selectedVersion}` }],
+        from: first.current,
+        to: first.toVersion,
+        dependencyChanges: [{ name: first.name, to: `^${first.toVersion}` }],
         transforms: [],
         risk: "medium",
-        targetRationale: decision.rationale,
+        targetRationale: first.rationale,
+        blockers: [],
+        dependsOn: [],
+      });
+    } else {
+      steps.push({
+        id: "pending",
+        title: `Upgrade ${groupKey}/* (${String(items.length)} packages)`,
+        packId: "generic-major-group",
+        from: "current",
+        to: "major",
+        dependencyChanges: items.map((item) => ({ name: item.name, to: `^${item.toVersion}` })),
+        transforms: [],
+        risk: "medium",
+        targetRationale: `Grouped ${String(items.length)} ${groupKey}/* packages passing ${String(policy.minReleaseAgeDays)}-day cooldown and known-bad checks.`,
         blockers: [],
         dependsOn: [],
       });
