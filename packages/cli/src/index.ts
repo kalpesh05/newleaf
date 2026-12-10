@@ -14,7 +14,10 @@ import {
   loadPacksFromDirs,
   renderLlmsTxt,
   renderPackGuideMarkdown,
+  renderPlanHtml,
+  renderPlanMarkdown,
   renderPlanTerminal,
+  renderScanHtml,
   renderScanMarkdown,
   renderScanTerminal,
   renderUpgradeHealthBadgeSvg,
@@ -27,7 +30,7 @@ import {
   type LlmProvider,
 } from "newleaf-core";
 
-export const CLI_VERSION = "0.0.5";
+export const CLI_VERSION = "0.0.6";
 
 export function createProgram(): Command {
   const program = new Command();
@@ -43,7 +46,7 @@ export function createProgram(): Command {
     .command("scan")
     .description("Scan project dependencies, Node EOL, advisories, and upgrade paths")
     .option("--dir <path>", "Target project directory", ".")
-    .option("--format <format>", "Output format (terminal, md, json)", "terminal")
+    .option("--format <format>", "Output format (terminal, md, html, json)", "terminal")
     .option("--offline", "Use cached data only without network requests", false)
     .option("--badge <file>", "Write an upgrade-health SVG badge to the given path")
     .action(
@@ -79,12 +82,18 @@ export function createProgram(): Command {
             process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
           } else if (outputFormat === "md") {
             process.stdout.write(renderScanMarkdown(result));
+          } else if (outputFormat === "html") {
+            process.stdout.write(renderScanHtml(result));
           } else {
-            const autoReportPath = join(projectRoot, ".newleaf", "reports", "scan.md");
-            await mkdir(join(projectRoot, ".newleaf", "reports"), { recursive: true });
-            await writeFile(autoReportPath, renderScanMarkdown(result), "utf8");
+            const reportsDir = join(projectRoot, ".newleaf", "reports");
+            const autoMdPath = join(reportsDir, "scan.md");
+            const autoHtmlPath = join(reportsDir, "scan.html");
+            await mkdir(reportsDir, { recursive: true });
+            await writeFile(autoMdPath, renderScanMarkdown(result), "utf8");
+            await writeFile(autoHtmlPath, renderScanHtml(result), "utf8");
             process.stdout.write(renderScanTerminal(result, { verbose: Boolean(globals.verbose) }));
-            process.stderr.write(`[newleaf] Full report saved to ${autoReportPath}\n`);
+            process.stderr.write(`[newleaf] Markdown report: ${autoMdPath}\n`);
+            process.stderr.write(`[newleaf] Visual HTML report: ${autoHtmlPath}\n`);
           }
 
           const hasCriticalOrHigh = result.findings.some(
@@ -166,6 +175,20 @@ export function createProgram(): Command {
           if (globals.json) {
             process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
           } else {
+            if (opts.write) {
+              const reportsDir = join(projectRoot, ".newleaf", "reports");
+              const planMdPath = join(reportsDir, "plan.md");
+              const planHtmlPath = join(reportsDir, "plan.html");
+              await mkdir(reportsDir, { recursive: true });
+              await writeFile(planMdPath, renderPlanMarkdown(plan), "utf8");
+              await writeFile(planHtmlPath, renderPlanHtml(plan), "utf8");
+              process.stderr.write(
+                `[newleaf] Implementation plan (Markdown/Agent): ${planMdPath}\n`,
+              );
+              process.stderr.write(
+                `[newleaf] Implementation plan (Visual HTML): ${planHtmlPath}\n`,
+              );
+            }
             process.stdout.write(renderPlanTerminal(plan));
           }
         } catch (error) {

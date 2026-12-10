@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  renderScanHtml,
   renderScanMarkdown,
   renderScanTerminal,
   renderUpgradeHealthBadgeSvg,
@@ -112,8 +113,12 @@ describe("newleaf scan engine", () => {
     expect(terminal).toContain("jsonwebtoken");
 
     const md = renderScanMarkdown(result);
-    expect(md).toContain("## Full Dependency & Security Inventory");
+    expect(md).toContain("## Direct & Dev Dependencies");
     expect(md).toContain("GHSA-8cf7-32gw-wr33");
+
+    const html = renderScanHtml(result);
+    expect(html).toContain("NewLeaf Security & Upgrade Audit");
+    expect(html).toContain("Grade F");
 
     const svg = renderUpgradeHealthBadgeSvg(result);
     expect(svg).toContain("<svg");

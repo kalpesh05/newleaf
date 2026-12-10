@@ -6,6 +6,8 @@ import {
   UpgradePlanSchema,
   loadPackFromDir,
   loadPacksFromDirs,
+  renderPlanHtml,
+  renderPlanMarkdown,
   runPlan,
   selectSafeTarget,
   type DependencyInfo,
@@ -194,6 +196,13 @@ describe("planner", () => {
     expect(plan.steps[1]?.dependsOn).toEqual(["s1"]);
     expect(plan.steps[2]?.dependsOn).toEqual(["s2"]);
     expect(plan.steps[0]?.blockers.join(" ")).toContain("request");
+
+    const planMd = renderPlanMarkdown(plan);
+    expect(planMd).toContain("# NewLeaf Implementation Plan");
+    expect(planMd).toContain("Copy-Paste Prompt for AI Coding Agent");
+
+    const planHtml = renderPlanHtml(plan);
+    expect(planHtml).toContain("NewLeaf Implementation Plan");
   });
 
   it("flags enzyme-adapter-react-17 blocker when planning react@18", async () => {
