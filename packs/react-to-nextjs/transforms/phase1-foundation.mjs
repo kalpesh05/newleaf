@@ -140,6 +140,41 @@ for (const htmlRel of ["index.html", "public/index.html"]) {
   }
 }
 
+// 4b. Detect react-redux + store file if present
+const hasRedux = Boolean(pkg?.dependencies?.["react-redux"] || pkg?.devDependencies?.["react-redux"]);
+let detectedStoreImport;
+if (hasRedux) {
+  const storeCandidates = [
+    "src/store/index.ts",
+    "src/store/index.js",
+    "src/store.ts",
+    "src/store.js",
+    "src/client/store/index.ts",
+    "src/client/store/index.js",
+    "src/client/store.ts",
+    "src/client/store.js",
+    "src/redux/store/index.ts",
+    "src/redux/store/index.js",
+    "src/redux/store.ts",
+    "src/redux/store.js",
+  ];
+  for (const rel of storeCandidates) {
+    const abs = join(projectRoot, rel);
+    if (await exists(abs)) {
+      const storeSrc = await readFile(abs, "utf8");
+      const isDefault = /export\s+default\s+/.test(storeSrc);
+      const hasNamedStore = /export\s+(?:const|let|var)\s+store\b/.test(storeSrc);
+      if (isDefault || hasNamedStore) {
+        detectedStoreImport = {
+          spec: `../${rel.replace(/\.(tsx|jsx|ts|js)$/, "")}`,
+          isDefault,
+        };
+        break;
+      }
+    }
+  }
+}
+
 // 5. Scaffold app/layout.tsx or app/layout.jsx
 const appDir = join(projectRoot, "app");
 if (!(await exists(join(appDir, "layout.tsx"))) && !(await exists(join(appDir, "layout.jsx")))) {
@@ -151,16 +186,37 @@ if (!(await exists(join(appDir, "layout.tsx"))) && !(await exists(join(appDir, "
   const cssImports = detectedCss.map((c) => `import "${c}";`).join("\n");
   const cssBlock = cssImports ? `${cssImports}\n` : "";
 
+  let providersImport = "";
+  let bodyChildren = "{children}";
+  if (detectedStoreImport) {
+    const provExt = isTs ? "tsx" : "jsx";
+    const provFile = join(appDir, `providers.${provExt}`);
+    const storeImportLine = detectedStoreImport.isDefault
+      ? `import store from "${detectedStoreImport.spec}";`
+      : `import { store } from "${detectedStoreImport.spec}";`;
+    if (!(await exists(provFile))) {
+      const childrenType = isTs ? ": { children: ReactNode }" : "";
+      const reactNodeImport = isTs ? `import type { ReactNode } from "react";\n` : "";
+      await writeFile(
+        provFile,
+        `"use client";\n\nimport { Provider } from "react-redux";\n${reactNodeImport}${storeImportLine}\n\nexport function Providers({ children }${childrenType}) {\n  return <Provider store={store}>{children}</Provider>;\n}\n`,
+        "utf8",
+      );
+    }
+    providersImport = `import { Providers } from "./providers";\n`;
+    bodyChildren = "<Providers>{children}</Providers>";
+  }
+
   if (isTs) {
     await writeFile(
       join(appDir, "layout.tsx"),
-      `import type { Metadata } from "next";\nimport type { ReactNode } from "react";\n${cssBlock}\nexport const metadata: Metadata = {\n  title: ${JSON.stringify(pageTitle)},\n  description: ${JSON.stringify(pageDescription)},\n};\n\nexport default function RootLayout({ children }: { children: ReactNode }) {\n  return (\n    <html lang="en">\n      <body>{children}</body>\n    </html>\n  );\n}\n`,
+      `import type { Metadata } from "next";\nimport type { ReactNode } from "react";\n${providersImport}${cssBlock}\nexport const dynamic = "force-dynamic";\n\nexport const metadata: Metadata = {\n  title: ${JSON.stringify(pageTitle)},\n  description: ${JSON.stringify(pageDescription)},\n};\n\nexport default function RootLayout({ children }: { children: ReactNode }) {\n  return (\n    <html lang="en">\n      <body>${bodyChildren}</body>\n    </html>\n  );\n}\n`,
       "utf8",
     );
   } else {
     await writeFile(
       join(appDir, "layout.jsx"),
-      `${cssBlock}export const metadata = {\n  title: ${JSON.stringify(pageTitle)},\n  description: ${JSON.stringify(pageDescription)},\n};\n\nexport default function RootLayout({ children }) {\n  return (\n    <html lang="en">\n      <body>{children}</body>\n    </html>\n  );\n}\n`,
+      `${providersImport}${cssBlock}export const dynamic = "force-dynamic";\n\nexport const metadata = {\n  title: ${JSON.stringify(pageTitle)},\n  description: ${JSON.stringify(pageDescription)},\n};\n\nexport default function RootLayout({ children }) {\n  return (\n    <html lang="en">\n      <body>${bodyChildren}</body>\n    </html>\n  );\n}\n`,
       "utf8",
     );
   }

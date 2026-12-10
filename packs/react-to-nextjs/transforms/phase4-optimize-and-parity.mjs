@@ -54,7 +54,8 @@ for (const file of files) {
 
   const hasJsx = /<[A-Za-z][A-Za-z0-9.]*[\s/>]|React\.createElement\s*\(/.test(content);
   if (
-    (rel.startsWith("src/") || rel.startsWith("components/") || rel.startsWith("account/")) &&
+    !rel.startsWith("app/") &&
+    !/^next\.config\./.test(rel) &&
     !/^\s*["']use client["'];?/m.test(content) &&
     hasJsx &&
     /\bexport\s+(?:default\s+)?(?:function|const)\b/.test(content)
@@ -95,12 +96,17 @@ const checks = [
   },
 ];
 
+const hasBabelRc =
+  (await exists(join(projectRoot, ".babelrc"))) ||
+  (await exists(join(projectRoot, ".babelrc.json")));
+
 const report = {
   parityChecks: checks,
   optimizations: {
     serverComponentCandidates,
     nextImageOpportunities,
     metadataOpportunities,
+    ...(hasBabelRc ? { swcMigrationHint: true } : {}),
   },
 };
 
@@ -117,6 +123,11 @@ const mdLines = [
   ...nextImageOpportunities.slice(0, 15).map((f) => `  - \`${f}\``),
   `- Metadata API candidates (\`react-helmet\`): ${metadataOpportunities.length}`,
   ...metadataOpportunities.slice(0, 15).map((f) => `  - \`${f}\``),
+  ...(hasBabelRc
+    ? [
+        "- Legacy `.babelrc` detected: remove or migrate custom Babel plugins to `next.config.*` to enable Next.js SWC compiler for faster builds.",
+      ]
+    : []),
   "",
 ];
 
