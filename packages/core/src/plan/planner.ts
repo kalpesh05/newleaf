@@ -371,8 +371,44 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
       if (migrationPack.manifest.status === "draft") {
         warnings.push(`Pack "${migrationPack.manifest.id}" has status "draft" (unverified).`);
       }
-      const stepId = `s${String(steps.length + 1)}`;
       const { blockers, dependencyChanges } = evaluatePackBlockers(migrationPack, scan);
+      const phases = migrationPack.manifest.phases;
+
+      if (phases && phases.length > 0) {
+        let prevPhaseStepId: string | undefined;
+        for (const phase of phases) {
+          const stepId = `s${String(steps.length + 1)}`;
+          const phaseTransforms = migrationPack.manifest.transforms.filter((t) =>
+            phase.transformIds.includes(t.id),
+          );
+          steps.push({
+            id: stepId,
+            title: `${migrationPack.manifest.title}: ${phase.title}`,
+            packId: `${migrationPack.manifest.id}:${phase.id}`,
+            from: migrationPack.manifest.from,
+            to: migrationPack.manifest.to,
+            dependencyChanges: phase.includeDeps ? dependencyChanges : [],
+            transforms: phaseTransforms.map((t) => ({
+              id: t.id,
+              type: t.type,
+              ...(t.path !== undefined ? { path: join(migrationPack.dir, t.path) } : {}),
+              ...(t.command !== undefined ? { command: t.command } : {}),
+              ...(t.appliesTo !== undefined ? { appliesTo: t.appliesTo } : {}),
+              risk: t.risk,
+            })),
+            risk: migrationPack.manifest.confidence === "low" ? "high" : "medium",
+            targetRationale:
+              phase.rationale ??
+              `Migration phase "${phase.title}" of ${migrationPack.manifest.id} (${migrationPack.manifest.status}).`,
+            blockers: prevPhaseStepId ? [] : blockers,
+            dependsOn: prevPhaseStepId ? [prevPhaseStepId] : [],
+          });
+          prevPhaseStepId = stepId;
+        }
+        continue;
+      }
+
+      const stepId = `s${String(steps.length + 1)}`;
       steps.push({
         id: stepId,
         title: migrationPack.manifest.title,

@@ -19,6 +19,16 @@ export const PackTransformDefSchema = z.object({
   risk: SeveritySchema,
 });
 
+export const PackPhaseSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  rationale: z.string().min(1).optional(),
+  includeDeps: z.boolean().default(false),
+  transformIds: z.array(z.string().min(1)).default([]),
+});
+
+export type PackPhase = z.infer<typeof PackPhaseSchema>;
+
 export const PackManifestSchema = z
   .object({
     apiVersion: z.number().int(),
@@ -40,6 +50,7 @@ export const PackManifestSchema = z
       notes: z.string().min(1).optional(),
     }),
     transforms: z.array(PackTransformDefSchema).default([]),
+    phases: z.array(PackPhaseSchema).optional(),
   })
   .strict();
 

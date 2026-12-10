@@ -45,7 +45,13 @@ describe("M6 migration packs and HTTP replay verifier", () => {
       writePlan: false,
     });
 
-    expect(reactPlan.steps.map((s) => s.packId)).toEqual(["react-csr-to-ssr", "react-to-nextjs"]);
+    expect(reactPlan.steps.map((s) => s.packId)).toEqual([
+      "react-csr-to-ssr",
+      "react-to-nextjs:foundation",
+      "react-to-nextjs:client-and-env",
+      "react-to-nextjs:routes-and-nav",
+      "react-to-nextjs:optimize-and-parity",
+    ]);
   });
 
   it("passes runPackTest with idempotency for all M6 migration packs", async () => {

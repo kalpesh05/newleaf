@@ -1,6 +1,6 @@
 # React SPA to Next.js
 
-> **Status: DRAFT** — This guide was generated from an unverified draft pack (2026-12-09). Review against official sources before applying.
+> **Status: DRAFT** — This guide was generated from an unverified draft pack (2026-12-10). Review against official sources before applying.
 
 - **Kind:** migration
 - **Subject:** `react` (`>=17.0.0 <20.0.0` -> `next-15`)

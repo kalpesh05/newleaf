@@ -1,0 +1,123 @@
+import { access, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
+
+const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", ".newleaf"]);
+
+async function exists(filePath) {
+  try {
+    await access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function walk(dir) {
+  const files = [];
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return files;
+  }
+  for (const entry of entries) {
+    if (SKIP_DIRS.has(entry.name)) continue;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await walk(full)));
+    } else if (/\.(js|jsx|ts|tsx)$/.test(entry.name)) {
+      files.push(full);
+    }
+  }
+  return files;
+}
+
+const projectRoot = resolve(process.argv[2] ?? process.cwd());
+const files = (await walk(projectRoot)).sort();
+
+const serverComponentCandidates = [];
+const nextImageOpportunities = [];
+const metadataOpportunities = [];
+const remainingEnvVars = [];
+
+for (const file of files) {
+  const rel = relative(projectRoot, file).replace(/\\/g, "/");
+  const content = await readFile(file, "utf8");
+
+  if (
+    (rel.startsWith("src/") || rel.startsWith("components/")) &&
+    !/^\s*["']use client["'];?/m.test(content) &&
+    /\bexport\s+(?:default\s+)?function\b/.test(content)
+  ) {
+    serverComponentCandidates.push(rel);
+  }
+  if (/<img\b/i.test(content)) {
+    nextImageOpportunities.push(rel);
+  }
+  if (/react-helmet/i.test(content)) {
+    metadataOpportunities.push(rel);
+  }
+  if (/process\.env\.REACT_APP_|import\.meta\.env\.VITE_/.test(content)) {
+    remainingEnvVars.push(rel);
+  }
+}
+
+const checks = [
+  {
+    id: "next-config",
+    label: "next.config.* present",
+    ok:
+      (await exists(join(projectRoot, "next.config.mjs"))) ||
+      (await exists(join(projectRoot, "next.config.ts"))) ||
+      (await exists(join(projectRoot, "next.config.js"))),
+  },
+  {
+    id: "app-layout",
+    label: "app/layout.* present",
+    ok:
+      (await exists(join(projectRoot, "app", "layout.tsx"))) ||
+      (await exists(join(projectRoot, "app", "layout.jsx"))),
+  },
+  {
+    id: "env-vars-migrated",
+    label: "All REACT_APP_*/VITE_* env vars migrated",
+    ok: remainingEnvVars.length === 0,
+  },
+];
+
+const report = {
+  parityChecks: checks,
+  optimizations: {
+    serverComponentCandidates,
+    nextImageOpportunities,
+    metadataOpportunities,
+  },
+};
+
+const mdLines = [
+  "# React to Next.js Migration Parity & Optimization Report",
+  "",
+  "## Parity Checks",
+  ...checks.map((c) => `- [${c.ok ? "x" : " "}] ${c.label}`),
+  "",
+  "## Next.js Improvement Opportunities",
+  `- Server Component candidates (no client hooks/DOM): ${serverComponentCandidates.length}`,
+  ...serverComponentCandidates.slice(0, 15).map((f) => `  - \`${f}\``),
+  `- \`next/image\` candidates (\`<img>\` tags): ${nextImageOpportunities.length}`,
+  ...nextImageOpportunities.slice(0, 15).map((f) => `  - \`${f}\``),
+  `- Metadata API candidates (\`react-helmet\`): ${metadataOpportunities.length}`,
+  ...metadataOpportunities.slice(0, 15).map((f) => `  - \`${f}\``),
+  "",
+];
+
+await mkdir(join(projectRoot, ".newleaf"), { recursive: true });
+await writeFile(
+  join(projectRoot, ".newleaf", "migration-parity.json"),
+  `${JSON.stringify(report, null, 2)}\n`,
+  "utf8",
+);
+await writeFile(
+  join(projectRoot, ".newleaf", "migration-parity.md"),
+  `${mdLines.join("\n")}\n`,
+  "utf8",
+);

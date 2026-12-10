@@ -183,6 +183,27 @@ describe("safe target selection (adversarial)", () => {
 });
 
 describe("planner", () => {
+  it("plans react-to-nextjs as 4 ordered phases with dependencies", async () => {
+    const plan = await runPlan({
+      projectRoot: join(FIXTURES_DIR, "react-17-app"),
+      targets: ["react-to-nextjs"],
+      packDirs: [PACKS_DIR],
+      scanOptions: OFFLINE_MOCKS,
+      writePlan: false,
+      now: FIXED_NOW,
+    });
+    expect(plan.steps.map((s) => s.packId)).toEqual([
+      "react-to-nextjs:foundation",
+      "react-to-nextjs:client-and-env",
+      "react-to-nextjs:routes-and-nav",
+      "react-to-nextjs:optimize-and-parity",
+    ]);
+    expect(plan.steps[0]?.dependsOn).toEqual([]);
+    expect(plan.steps[1]?.dependsOn).toEqual(["s1"]);
+    expect(plan.steps[2]?.dependsOn).toEqual(["s2"]);
+    expect(plan.steps[3]?.dependsOn).toEqual(["s3"]);
+  });
+
   it("plans Node 14 -> 24 in five ordered steps", async () => {
     const plan = await runPlan({
       projectRoot: join(FIXTURES_DIR, "express-old-node"),

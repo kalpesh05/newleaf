@@ -8,7 +8,7 @@
   "to": "next-15",
   "status": "draft",
   "confidence": "medium",
-  "lastVerified": "2026-12-09",
+  "lastVerified": "2026-12-10",
   "maintainers": ["newleaf-team"],
   "sources": [
     {
@@ -21,13 +21,64 @@
     "rules": "rules.json",
     "notes": "notes.md"
   },
+  "phases": [
+    {
+      "id": "foundation",
+      "title": "Foundation, Scripts, Config & Root Layout",
+      "rationale": "Install Next.js dependencies/scripts, scaffold next.config.mjs, align tsconfig.json, and preserve global CSS and HTML metadata in app/layout.",
+      "includeDeps": true,
+      "transformIds": ["nextjs-foundation"]
+    },
+    {
+      "id": "client-and-env",
+      "title": "Environment Variables & Client Boundaries",
+      "rationale": "Rewrite REACT_APP_*/VITE_* env vars to NEXT_PUBLIC_* and add 'use client' to hook/DOM components so existing client behavior keeps working.",
+      "includeDeps": false,
+      "transformIds": ["nextjs-client-and-env"]
+    },
+    {
+      "id": "routes-and-nav",
+      "title": "App Router Pages & Navigation",
+      "rationale": "Convert react-router-dom routes and root App entry into app/**/page files and migrate Link imports to next/link.",
+      "includeDeps": false,
+      "transformIds": ["nextjs-routes-and-nav"]
+    },
+    {
+      "id": "optimize-and-parity",
+      "title": "Next.js Optimizations & Parity Verification",
+      "rationale": "Audit parity with the original React app and report Server Component, next/image, and Metadata optimization opportunities.",
+      "includeDeps": false,
+      "transformIds": ["nextjs-optimize-and-parity"]
+    }
+  ],
   "transforms": [
     {
-      "id": "prepare-nextjs-migration",
+      "id": "nextjs-foundation",
       "type": "jscodeshift",
-      "path": "transforms/prepare-nextjs-migration.mjs",
+      "path": "transforms/phase1-foundation.mjs",
+      "appliesTo": ["package.json", "tsconfig.json", "next.config.*", "app/layout.*"],
+      "risk": "low"
+    },
+    {
+      "id": "nextjs-client-and-env",
+      "type": "jscodeshift",
+      "path": "transforms/phase2-client-and-env.mjs",
       "appliesTo": ["**/*.{js,jsx,ts,tsx}"],
       "risk": "medium"
+    },
+    {
+      "id": "nextjs-routes-and-nav",
+      "type": "jscodeshift",
+      "path": "transforms/phase3-routes-and-nav.mjs",
+      "appliesTo": ["**/*.{js,jsx,ts,tsx}"],
+      "risk": "medium"
+    },
+    {
+      "id": "nextjs-optimize-and-parity",
+      "type": "jscodeshift",
+      "path": "transforms/phase4-optimize-and-parity.mjs",
+      "appliesTo": ["**/*"],
+      "risk": "low"
     }
   ]
 }
