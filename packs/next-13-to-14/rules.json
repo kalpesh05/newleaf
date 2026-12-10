@@ -1,0 +1,17 @@
+{
+  "dependencyMoves": [{ "name": "next", "to": "^14.0.0" }],
+  "companions": [
+    { "name": "react", "minForTarget": "18.2.0", "reason": "Next.js 14 requires React 18.2+." },
+    {
+      "name": "react-dom",
+      "minForTarget": "18.2.0",
+      "reason": "Next.js 14 requires React DOM 18.2+."
+    }
+  ],
+  "incompatible": [],
+  "replacements": [],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "typecheck", "test"]
+  }
+}

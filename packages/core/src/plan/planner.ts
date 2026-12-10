@@ -1,0 +1,469 @@
+import { existsSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import semver from "semver";
+import { z } from "zod";
+import { NewLeafError } from "../errors.js";
+import { loadPacksFromDirs, type LoadedPack } from "../pack/index.js";
+import { runCommand } from "../run-command.js";
+import { runScan, type RunScanOptions } from "../scan/scan.js";
+import { SeveritySchema, type ScanResult, type UpgradePlan, type UpgradeStep } from "../types.js";
+import { selectSafeTarget } from "./safe-target.js";
+
+export const UpgradeStepSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  packId: z.string().min(1),
+  from: z.string().min(1),
+  to: z.string().min(1),
+  dependencyChanges: z.array(
+    z.object({
+      name: z.string().min(1),
+      to: z.string().min(1),
+    }),
+  ),
+  transforms: z.array(
+    z.object({
+      id: z.string().min(1),
+      type: z.enum(["jscodeshift", "ts-morph", "external-cli", "builtin"]),
+      path: z.string().optional(),
+      command: z.string().optional(),
+      appliesTo: z.array(z.string()).optional(),
+      risk: SeveritySchema,
+    }),
+  ),
+  risk: SeveritySchema,
+  targetRationale: z.string().min(1),
+  blockers: z.array(z.string()),
+  dependsOn: z.array(z.string()),
+});
+
+export const UpgradePlanSchema = z.object({
+  createdAt: z.string().min(1),
+  targets: z.array(z.string()),
+  steps: z.array(UpgradeStepSchema),
+  warnings: z.array(z.string()),
+});
+
+const SUBJECT_ALIASES: Record<string, string> = {
+  nestjs: "@nestjs/core",
+  nextjs: "next",
+};
+
+export function parseTargetSpec(raw: string): { subject: string; targetVersion: string } {
+  const atIdx = raw.lastIndexOf("@");
+  if (atIdx > 0) {
+    const rawSubject = raw.slice(0, atIdx);
+    const subject = SUBJECT_ALIASES[rawSubject] ?? rawSubject;
+    return { subject, targetVersion: raw.slice(atIdx + 1) };
+  }
+  const subject = SUBJECT_ALIASES[raw] ?? raw;
+  return { subject, targetVersion: "latest" };
+}
+
+function getCurrentSubjectVersion(scan: ScanResult, subject: string): string | undefined {
+  if (subject === "node") {
+    const raw = scan.project.nodeVersionSources[0]?.value;
+    if (!raw) return undefined;
+    const coerced = semver.coerce(raw);
+    return coerced?.version;
+  }
+  const dep = scan.dependencies.find((d) => d.name === subject);
+  if (!dep) return undefined;
+  return semver.coerce(dep.current)?.version ?? dep.current;
+}
+
+function targetSatisfied(currentVer: string, targetSpec: string): boolean {
+  if (targetSpec === "latest") return false;
+  const currentCoerced = semver.coerce(currentVer);
+  const targetCoerced = semver.coerce(targetSpec);
+  if (!currentCoerced || !targetCoerced) return false;
+  return semver.major(currentCoerced) >= semver.major(targetCoerced);
+}
+
+function findPackChain(
+  packs: LoadedPack[],
+  subject: string,
+  startVersion: string,
+  targetVersion: string,
+): LoadedPack[] {
+  const subjectPacks = packs.filter(
+    (p) => p.manifest.kind === "version-upgrade" && p.manifest.subject === subject,
+  );
+  if (subjectPacks.length === 0) return [];
+
+  interface QueueNode {
+    version: string;
+    chain: LoadedPack[];
+  }
+
+  const queue: QueueNode[] = [{ version: startVersion, chain: [] }];
+  const visited = new Set<string>([startVersion]);
+
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current) break;
+
+    if (current.chain.length > 0 && targetSatisfied(current.version, targetVersion)) {
+      return current.chain;
+    }
+
+    for (const pack of subjectPacks) {
+      const coerced = semver.coerce(current.version);
+      if (!coerced || !semver.satisfies(coerced, pack.manifest.from)) {
+        continue;
+      }
+      const nextCoerced = semver.coerce(pack.manifest.to);
+      if (!nextCoerced) continue;
+      const nextVer = nextCoerced.version;
+      if (visited.has(nextVer)) continue;
+      visited.add(nextVer);
+      queue.push({
+        version: nextVer,
+        chain: [...current.chain, pack],
+      });
+    }
+  }
+
+  return [];
+}
+
+function evaluatePackBlockers(
+  pack: LoadedPack,
+  scan: ScanResult,
+): { blockers: string[]; dependencyChanges: { name: string; to: string }[] } {
+  const blockers: string[] = [];
+  const dependencyChanges: { name: string; to: string }[] = [...pack.rules.dependencyMoves];
+  const installed = new Map(scan.dependencies.map((d) => [d.name, d]));
+
+  for (const inc of pack.rules.incompatible) {
+    if (installed.has(inc.name)) {
+      const suggest = inc.suggest.length > 0 ? ` Suggest: ${inc.suggest.join(", ")}.` : "";
+      blockers.push(`Incompatible package ${inc.name}: ${inc.reason}${suggest}`);
+    }
+  }
+
+  for (const rep of pack.rules.replacements) {
+    if (installed.has(rep.name)) {
+      blockers.push(
+        `Deprecated package ${rep.name}: ${rep.reason} Replace with: ${rep.suggest.join(" or ")}.`,
+      );
+    }
+  }
+
+  for (const comp of pack.rules.companions) {
+    if (comp.onlyIf === "typescript" && scan.project.language === "js") continue;
+    if (comp.onlyIf === "javascript" && scan.project.language === "ts") continue;
+
+    const dep = installed.get(comp.name);
+    if (!dep) continue;
+
+    if (comp.to) {
+      dependencyChanges.push({ name: comp.name, to: comp.to });
+    } else if (comp.minForTarget) {
+      const cur = semver.coerce(dep.current);
+      const min = semver.coerce(comp.minForTarget);
+      if (cur && min && semver.lt(cur, min)) {
+        dependencyChanges.push({ name: comp.name, to: `^${comp.minForTarget}` });
+        blockers.push(
+          `Companion ${comp.name}@${dep.current} must be upgraded to >=${comp.minForTarget}: ${comp.reason}`,
+        );
+      }
+    }
+  }
+
+  if (pack.manifest.subject === "node") {
+    const nativeDeps = scan.dependencies.filter((d) => d.hasNativeBuild);
+    for (const nd of nativeDeps) {
+      blockers.push(
+        `Native module ${nd.name}@${nd.current} may require rebuild or upgrade for Node ${pack.manifest.to}.`,
+      );
+    }
+  }
+
+  return { blockers, dependencyChanges };
+}
+
+function buildAllPackageSteps(
+  scan: ScanResult,
+  packs: LoadedPack[],
+  policy: NonNullable<RunScanOptions["config"]>["policy"],
+  now: Date,
+  startIndex: number,
+): { steps: UpgradeStep[]; warnings: string[] } {
+  const steps: UpgradeStep[] = [];
+  const warnings: string[] = [];
+  const patchMinorChanges: { name: string; to: string }[] = [];
+  const patchMinorBlockers: string[] = [];
+
+  const knownBadByPkg = new Map<string, string[]>();
+  for (const pack of packs) {
+    for (const bad of pack.rules.knownBadVersions) {
+      const existing = knownBadByPkg.get(bad.name) ?? [];
+      knownBadByPkg.set(bad.name, [...existing, ...bad.versions]);
+    }
+  }
+
+  const directDeps = scan.dependencies.filter((d) => d.kind === "dep" || d.kind === "dev");
+  for (const dep of directDeps) {
+    const cur = semver.coerce(dep.current);
+    const lat = semver.coerce(dep.latest);
+    if (!cur || !lat || !semver.lt(cur, lat)) continue;
+
+    const hasActiveAdvisory = scan.findings.some(
+      (f) => f.kind === "vulnerable" && f.subject === dep.name,
+    );
+    const decision = selectSafeTarget({
+      dependency: dep,
+      candidates: [
+        {
+          version: dep.latest,
+          ...(dep.latestPublishedAt !== undefined ? { publishedAt: dep.latestPublishedAt } : {}),
+          ...(dep.hasProvenance !== undefined ? { hasProvenance: dep.hasProvenance } : {}),
+          ...(dep.maintainersChanged !== undefined
+            ? { maintainersChanged: dep.maintainersChanged }
+            : {}),
+        },
+      ],
+      knownBadVersions: knownBadByPkg.get(dep.name) ?? [],
+      hasActiveAdvisory,
+      policy,
+      now,
+    });
+
+    if (!decision.selectedVersion) {
+      warnings.push(decision.rationale);
+      continue;
+    }
+
+    const selectedCoerced = semver.coerce(decision.selectedVersion);
+    if (!selectedCoerced) continue;
+
+    if (semver.major(selectedCoerced) === semver.major(cur)) {
+      patchMinorChanges.push({ name: dep.name, to: `^${decision.selectedVersion}` });
+    } else {
+      const stepNum = startIndex + steps.length + (patchMinorChanges.length > 0 ? 1 : 0);
+      const prevStep = steps[steps.length - 1];
+      steps.push({
+        id: `s${String(stepNum)}`,
+        title: `Upgrade ${dep.name} ${dep.current} -> ${decision.selectedVersion}`,
+        packId: "generic-major",
+        from: dep.current,
+        to: decision.selectedVersion,
+        dependencyChanges: [{ name: dep.name, to: `^${decision.selectedVersion}` }],
+        transforms: [],
+        risk: "medium",
+        targetRationale: decision.rationale,
+        blockers: [],
+        dependsOn: prevStep ? [prevStep.id] : [],
+      });
+    }
+  }
+
+  if (patchMinorChanges.length > 0) {
+    const batchStep: UpgradeStep = {
+      id: `s${String(startIndex)}`,
+      title: `Batch safe patch/minor updates (${String(patchMinorChanges.length)} packages)`,
+      packId: "generic-patch-minor",
+      from: "current",
+      to: "safe-minor",
+      dependencyChanges: patchMinorChanges,
+      transforms: [],
+      risk: "low",
+      targetRationale: `Batched ${String(patchMinorChanges.length)} same-major updates passing ${String(policy.minReleaseAgeDays)}-day cooldown and known-bad checks.`,
+      blockers: patchMinorBlockers,
+      dependsOn: [],
+    };
+    return { steps: [batchStep, ...steps], warnings };
+  }
+
+  return { steps, warnings };
+}
+
+export interface RunPlanOptions {
+  projectRoot: string;
+  targets?: string[];
+  all?: boolean;
+  packDirs?: string[];
+  scanResult?: ScanResult;
+  scanOptions?: Omit<RunScanOptions, "projectRoot">;
+  dryRunResolve?: boolean;
+  writePlan?: boolean;
+  now?: Date;
+}
+
+export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
+  const now = options.now ?? new Date();
+  const root = resolve(options.projectRoot);
+  const scan =
+    options.scanResult ??
+    (await runScan({
+      projectRoot: root,
+      ...options.scanOptions,
+      now,
+    }));
+
+  const baseDir = typeof import.meta.dirname === "string" ? import.meta.dirname : process.cwd();
+  const defaultPacksCandidates = [
+    resolve(baseDir, "../../../packs"),
+    resolve(baseDir, "../../../../packs"),
+  ];
+  const defaultPacksDir =
+    defaultPacksCandidates.find((p) => existsSync(p)) ??
+    defaultPacksCandidates[0] ??
+    resolve(root, "packs");
+  const packDirs = options.packDirs ?? [defaultPacksDir];
+  const packs = await loadPacksFromDirs(packDirs);
+
+  const steps: UpgradeStep[] = [];
+  const warnings: string[] = [...scan.warnings];
+  const targets = options.targets ?? [];
+
+  for (const rawTarget of targets) {
+    const migrationPack = packs.find(
+      (p) => p.manifest.kind === "migration" && p.manifest.id === rawTarget,
+    );
+    if (migrationPack) {
+      if (migrationPack.manifest.status === "draft") {
+        warnings.push(`Pack "${migrationPack.manifest.id}" has status "draft" (unverified).`);
+      }
+      const stepId = `s${String(steps.length + 1)}`;
+      const { blockers, dependencyChanges } = evaluatePackBlockers(migrationPack, scan);
+      steps.push({
+        id: stepId,
+        title: migrationPack.manifest.title,
+        packId: migrationPack.manifest.id,
+        from: migrationPack.manifest.from,
+        to: migrationPack.manifest.to,
+        dependencyChanges,
+        transforms: migrationPack.manifest.transforms.map((t) => ({
+          id: t.id,
+          type: t.type,
+          ...(t.path !== undefined ? { path: join(migrationPack.dir, t.path) } : {}),
+          ...(t.command !== undefined ? { command: t.command } : {}),
+          ...(t.appliesTo !== undefined ? { appliesTo: t.appliesTo } : {}),
+          risk: t.risk,
+        })),
+        risk: migrationPack.manifest.confidence === "low" ? "high" : "medium",
+        targetRationale: `Migration pack ${migrationPack.manifest.id} (${migrationPack.manifest.status}) selected for target "${rawTarget}".`,
+        blockers,
+        dependsOn: [],
+      });
+      continue;
+    }
+
+    const { subject, targetVersion } = parseTargetSpec(rawTarget);
+    const currentVer = getCurrentSubjectVersion(scan, subject);
+    if (!currentVer) {
+      warnings.push(`Could not determine current version for target "${rawTarget}".`);
+      continue;
+    }
+
+    const chain = findPackChain(packs, subject, currentVer, targetVersion);
+    if (chain.length === 0) {
+      throw new NewLeafError({
+        code: "E_PACK_NOT_FOUND",
+        message: `No upgrade pack path found for ${subject} from ${currentVer} to ${targetVersion}.`,
+        likelyCause: "Missing pack for this version hop or already at/above target.",
+        nextStep: "Check available packs in packs/ or run newleaf scan --format md.",
+      });
+    }
+
+    let prevStepId: string | undefined;
+    for (const pack of chain) {
+      if (pack.manifest.status === "draft") {
+        warnings.push(`Pack "${pack.manifest.id}" has status "draft" (unverified).`);
+      }
+      const stepId = `s${String(steps.length + 1)}`;
+      const { blockers, dependencyChanges } = evaluatePackBlockers(pack, scan);
+      steps.push({
+        id: stepId,
+        title: pack.manifest.title,
+        packId: pack.manifest.id,
+        from: pack.manifest.from,
+        to: pack.manifest.to,
+        dependencyChanges,
+        transforms: pack.manifest.transforms.map((t) => ({
+          id: t.id,
+          type: t.type,
+          ...(t.path !== undefined ? { path: join(pack.dir, t.path) } : {}),
+          ...(t.command !== undefined ? { command: t.command } : {}),
+          ...(t.appliesTo !== undefined ? { appliesTo: t.appliesTo } : {}),
+          risk: t.risk,
+        })),
+        risk: pack.manifest.confidence === "low" ? "high" : "medium",
+        targetRationale: `Pack ${pack.manifest.id} (${pack.manifest.status}) selected for ${subject} hop toward ${targetVersion}.`,
+        blockers,
+        dependsOn: prevStepId ? [prevStepId] : [],
+      });
+      prevStepId = stepId;
+    }
+  }
+
+  if (options.all) {
+    const policy = options.scanOptions?.config?.policy ?? {
+      minReleaseAgeDays: 7,
+      allowYoungIfSecurityFix: true,
+      requireProvenance: false,
+    };
+    const allResult = buildAllPackageSteps(scan, packs, policy, now, steps.length + 1);
+    steps.push(...allResult.steps);
+    warnings.push(...allResult.warnings);
+  }
+
+  if (options.dryRunResolve && scan.project.packageManager === "npm") {
+    const dryRes = await runCommand("npm", ["install", "--package-lock-only", "--dry-run"], {
+      cwd: root,
+    });
+    if (dryRes.exitCode !== 0) {
+      warnings.push(`Dry-run dependency resolution reported issues: ${dryRes.stderr.trim()}`);
+    }
+  }
+
+  const plan: UpgradePlan = {
+    createdAt: now.toISOString(),
+    targets: options.all ? [...targets, "--all"] : targets,
+    steps,
+    warnings,
+  };
+  UpgradePlanSchema.parse(plan);
+
+  if (options.writePlan !== false) {
+    const planPath = join(root, ".newleaf", "plan.json");
+    await mkdir(dirname(planPath), { recursive: true });
+    await writeFile(planPath, `${JSON.stringify(plan, null, 2)}\n`, "utf8");
+  }
+
+  return plan;
+}
+
+export function renderPlanTerminal(plan: UpgradePlan): string {
+  const lines: string[] = [];
+  lines.push(`Upgrade Plan (${plan.targets.join(", ") || "none"})`);
+  lines.push(`Steps: ${String(plan.steps.length)}`);
+  lines.push("");
+
+  for (const step of plan.steps) {
+    const deps = step.dependsOn.length > 0 ? ` (after ${step.dependsOn.join(", ")})` : "";
+    lines.push(`  [${step.id}] ${step.title} [${step.packId}]${deps}`);
+    lines.push(`       Rationale: ${step.targetRationale}`);
+    if (step.dependencyChanges.length > 0) {
+      lines.push(
+        `       Deps: ${step.dependencyChanges.map((d) => `${d.name}@${d.to}`).join(", ")}`,
+      );
+    }
+    for (const blocker of step.blockers) {
+      lines.push(`       BLOCKER: ${blocker}`);
+    }
+  }
+
+  if (plan.warnings.length > 0) {
+    lines.push("");
+    lines.push("Warnings:");
+    for (const w of plan.warnings) {
+      lines.push(`  ! ${w}`);
+    }
+  }
+
+  return `${lines.join("\n")}\n`;
+}

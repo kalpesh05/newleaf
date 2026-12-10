@@ -1,0 +1,7 @@
+{
+  "name": "native-module-app",
+  "version": "1.0.0",
+  "dependencies": {
+    "sharp": "^0.30.0"
+  }
+}

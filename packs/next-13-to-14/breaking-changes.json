@@ -1,0 +1,13 @@
+[
+  {
+    "id": "next14-node18-minimum",
+    "title": "Minimum Node.js version raised to 18.17",
+    "severity": "high",
+    "category": "runtime",
+    "description": "Next.js 14 drops support for Node.js 16.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": ["Ensure Node.js >=18.17.0."],
+    "sources": ["https://nextjs.org/docs/app/building-your-application/upgrading/version-14"]
+  }
+]

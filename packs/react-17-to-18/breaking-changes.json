@@ -1,0 +1,13 @@
+[
+  {
+    "id": "react18-render-api",
+    "title": "ReactDOM.render is replaced by createRoot",
+    "severity": "high",
+    "category": "api-removal",
+    "description": "React 18 replaces ReactDOM.render and hydrate with createRoot and hydrateRoot.",
+    "detect": ["legacy-render-api"],
+    "autoFix": null,
+    "manualSteps": ["Migrate ReactDOM.render(app, el) to createRoot(el).render(app)."],
+    "sources": ["https://react.dev/blog/2022/03/08/react-18-upgrade-guide"]
+  }
+]

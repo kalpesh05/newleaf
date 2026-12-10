@@ -1,0 +1,13 @@
+[
+  {
+    "id": "next15-async-request-apis",
+    "title": "Dynamic request APIs (cookies, headers, params) are async",
+    "severity": "high",
+    "category": "api-removal",
+    "description": "Next.js 15 makes cookies(), headers(), params, and searchParams asynchronous.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": ["Run @next/codemod next-async-request-api."],
+    "sources": ["https://nextjs.org/docs/app/building-your-application/upgrading/version-15"]
+  }
+]

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+coverage/
+.newleaf/
+.pnpm-store/
+.DS_Store
+*.log

@@ -1,0 +1,24 @@
+{
+  "apiVersion": 1,
+  "id": "react-18-to-19",
+  "title": "React 18 to 19",
+  "kind": "version-upgrade",
+  "subject": "react",
+  "from": ">=18.0.0 <19.0.0",
+  "to": "19.x",
+  "status": "draft",
+  "confidence": "medium",
+  "lastVerified": "2026-12-09",
+  "maintainers": ["newleaf-team"],
+  "sources": [
+    {
+      "title": "React 19 Upgrade Guide",
+      "url": "https://react.dev/blog/2024/04/25/react-19-upgrade-guide"
+    }
+  ],
+  "files": {
+    "breakingChanges": "breaking-changes.json",
+    "rules": "rules.json"
+  },
+  "transforms": []
+}

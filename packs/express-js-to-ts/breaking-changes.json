@@ -1,0 +1,16 @@
+[
+  {
+    "id": "express-ts-types",
+    "title": "Add @types/express and @types/node with allowJs tsconfig",
+    "severity": "medium",
+    "category": "tooling",
+    "description": "Gradual JS-to-TS migration enables allowJs in tsconfig.json and installs @types/express and @types/node before converting route files.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": [
+      "Add tsconfig.json with allowJs: true and checkJs: false initially.",
+      "Type Express handlers with Request, Response, NextFunction from 'express'."
+    ],
+    "sources": ["https://www.typescriptlang.org/docs/handbook/migrating-from-javascript.html"]
+  }
+]

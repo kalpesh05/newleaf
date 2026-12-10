@@ -1,0 +1,16 @@
+{
+  "dependencyMoves": [{ "name": "next", "to": "^15.0.0" }],
+  "companions": [
+    {
+      "name": "react",
+      "minForTarget": "19.0.0",
+      "reason": "Next.js 15 App Router targets React 19."
+    }
+  ],
+  "incompatible": [],
+  "replacements": [],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "typecheck", "test"]
+  }
+}

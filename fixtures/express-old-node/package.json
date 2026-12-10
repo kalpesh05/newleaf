@@ -1,0 +1,13 @@
+{
+  "name": "express-old-node",
+  "version": "1.0.0",
+  "engines": { "node": ">=14" },
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "express": "^4.17.1",
+    "jsonwebtoken": "8.5.1",
+    "request": "^2.88.2"
+  }
+}

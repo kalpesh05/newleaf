@@ -1,0 +1,19 @@
+{
+  "dependencyMoves": [],
+  "companions": [
+    {
+      "name": "typescript",
+      "to": "^5.7.0",
+      "reason": "TypeScript compiler for gradual migration."
+    },
+    { "name": "@types/express", "to": "^4.17.21", "reason": "Type definitions for Express." },
+    { "name": "@types/node", "to": "^22.0.0", "reason": "Node.js type definitions." }
+  ],
+  "incompatible": [],
+  "replacements": [],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["typecheck", "build", "test"],
+    "extraNotes": "Start with allowJs: true and tighten strictness folder by folder."
+  }
+}

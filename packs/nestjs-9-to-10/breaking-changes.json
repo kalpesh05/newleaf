@@ -1,0 +1,13 @@
+[
+  {
+    "id": "nestjs10-node16-and-cache",
+    "title": "Drops Node 12/14 and separates CacheModule",
+    "severity": "high",
+    "category": "runtime",
+    "description": "NestJS 10 requires Node 16+ and moves CacheModule to @nestjs/cache-manager.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": ["Ensure Node >=16 and migrate CacheModule imports if used."],
+    "sources": ["https://docs.nestjs.com/migration-guide"]
+  }
+]

@@ -1,0 +1,257 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  UpgradePlanSchema,
+  loadPackFromDir,
+  loadPacksFromDirs,
+  runPlan,
+  selectSafeTarget,
+  type DependencyInfo,
+  type EndOfLifeClient,
+  type OsvClient,
+  type RegistryClient,
+} from "../src/index.js";
+
+const PACKS_DIR = resolve(import.meta.dirname, "../../../packs");
+const FIXTURES_DIR = resolve(import.meta.dirname, "../../../fixtures");
+const FIXED_NOW = new Date("2026-12-09T12:00:00Z");
+
+const OFFLINE_MOCKS: {
+  registryClient: RegistryClient;
+  osvClient: OsvClient;
+  eolClient: EndOfLifeClient;
+} = {
+  registryClient: { getPackageSummary: () => Promise.resolve(undefined) },
+  osvClient: { queryBatch: () => Promise.resolve(new Map()) },
+  eolClient: { getNodeCycles: () => Promise.resolve([]) },
+};
+
+describe("pack loader and validation", () => {
+  it("loads all built-in draft packs from packs/", async () => {
+    const packs = await loadPacksFromDirs([PACKS_DIR]);
+    const ids = packs.map((p) => p.manifest.id);
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        "node-14-to-16",
+        "node-16-to-18",
+        "node-18-to-20",
+        "node-20-to-22",
+        "react-17-to-18",
+        "react-18-to-19",
+        "nestjs-9-to-10",
+        "nestjs-10-to-11",
+        "next-13-to-14",
+        "next-14-to-15",
+      ]),
+    );
+  });
+
+  it("rejects packs with unsupported apiVersion or missing sources (adversarial)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-badpack-"));
+    try {
+      await writeFile(
+        join(dir, "pack.json"),
+        JSON.stringify({
+          apiVersion: 99,
+          id: "bad-pack",
+          title: "Bad Pack",
+          kind: "version-upgrade",
+          subject: "node",
+          from: "14.x",
+          to: "16.x",
+          status: "draft",
+          confidence: "low",
+          lastVerified: "2026-12-09",
+          maintainers: ["test"],
+          sources: [{ title: "Docs", url: "https://nodejs.org" }],
+          files: { breakingChanges: "bc.json", rules: "rules.json" },
+        }),
+      );
+      await writeFile(join(dir, "bc.json"), "[]");
+      await writeFile(join(dir, "rules.json"), "{}");
+
+      await expect(loadPackFromDir(dir)).rejects.toMatchObject({
+        name: "NewLeafError",
+        code: "E_PACK_INVALID",
+      });
+
+      await writeFile(
+        join(dir, "pack.json"),
+        JSON.stringify({
+          apiVersion: 1,
+          id: "no-sources",
+          title: "No Sources",
+          kind: "version-upgrade",
+          subject: "node",
+          from: "14.x",
+          to: "16.x",
+          status: "draft",
+          confidence: "low",
+          lastVerified: "2026-12-09",
+          maintainers: ["test"],
+          sources: [],
+          files: { breakingChanges: "bc.json", rules: "rules.json" },
+        }),
+      );
+
+      await expect(loadPackFromDir(dir)).rejects.toMatchObject({
+        name: "NewLeafError",
+        code: "E_PACK_INVALID",
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("safe target selection (adversarial)", () => {
+  const baseDep: DependencyInfo = {
+    name: "example-pkg",
+    current: "1.0.0",
+    range: "^1.0.0",
+    latest: "2.0.0",
+    kind: "dep",
+    hasNativeBuild: false,
+  };
+
+  it("never selects knownBadVersions or maintainer-changed releases", () => {
+    const decision = selectSafeTarget({
+      dependency: baseDep,
+      candidates: [
+        { version: "2.0.2", publishedAt: "2026-11-01T00:00:00Z", hasProvenance: true },
+        {
+          version: "2.0.1",
+          publishedAt: "2026-11-01T00:00:00Z",
+          hasProvenance: true,
+          maintainersChanged: true,
+        },
+        { version: "2.0.0", publishedAt: "2026-10-01T00:00:00Z", hasProvenance: true },
+      ],
+      knownBadVersions: ["2.0.2"],
+      hasActiveAdvisory: false,
+      policy: { minReleaseAgeDays: 7, allowYoungIfSecurityFix: true, requireProvenance: true },
+      now: FIXED_NOW,
+    });
+
+    expect(decision.selectedVersion).toBe("2.0.0");
+    expect(decision.rejectedReasons).toEqual(
+      expect.arrayContaining([
+        "2.0.2: listed in pack knownBadVersions",
+        "2.0.1: maintainer change flagged",
+      ]),
+    );
+  });
+
+  it("rejects releases within cooldown unless allowYoungIfSecurityFix and active advisory", () => {
+    const youngCandidate = {
+      version: "1.0.5",
+      publishedAt: "2026-12-08T12:00:00Z",
+      hasProvenance: true,
+    };
+
+    const blocked = selectSafeTarget({
+      dependency: baseDep,
+      candidates: [youngCandidate],
+      knownBadVersions: [],
+      hasActiveAdvisory: false,
+      policy: { minReleaseAgeDays: 7, allowYoungIfSecurityFix: true, requireProvenance: false },
+      now: FIXED_NOW,
+    });
+    expect(blocked.selectedVersion).toBeUndefined();
+
+    const allowed = selectSafeTarget({
+      dependency: baseDep,
+      candidates: [youngCandidate],
+      knownBadVersions: [],
+      hasActiveAdvisory: true,
+      policy: { minReleaseAgeDays: 7, allowYoungIfSecurityFix: true, requireProvenance: false },
+      now: FIXED_NOW,
+    });
+    expect(allowed.selectedVersion).toBe("1.0.5");
+    expect(allowed.rationale).toContain("allowYoungIfSecurityFix=true");
+  });
+});
+
+describe("planner", () => {
+  it("plans Node 14 -> 20 in three ordered steps with blockers and valid schema", async () => {
+    const plan = await runPlan({
+      projectRoot: join(FIXTURES_DIR, "express-old-node"),
+      targets: ["node@20"],
+      packDirs: [PACKS_DIR],
+      scanOptions: OFFLINE_MOCKS,
+      writePlan: false,
+      now: FIXED_NOW,
+    });
+
+    expect(UpgradePlanSchema.safeParse(plan).success).toBe(true);
+    expect(plan.steps.map((s) => s.packId)).toEqual([
+      "node-14-to-16",
+      "node-16-to-18",
+      "node-18-to-20",
+    ]);
+    expect(plan.steps[1]?.dependsOn).toEqual(["s1"]);
+    expect(plan.steps[2]?.dependsOn).toEqual(["s2"]);
+    expect(plan.steps[0]?.blockers.join(" ")).toContain("request");
+  });
+
+  it("flags enzyme-adapter-react-17 blocker when planning react@18", async () => {
+    const plan = await runPlan({
+      projectRoot: join(FIXTURES_DIR, "react-17-app"),
+      targets: ["react@18"],
+      packDirs: [PACKS_DIR],
+      scanOptions: OFFLINE_MOCKS,
+      writePlan: false,
+      now: FIXED_NOW,
+    });
+
+    expect(plan.steps).toHaveLength(1);
+    expect(plan.steps[0]?.packId).toBe("react-17-to-18");
+    expect(plan.steps[0]?.blockers.join(" ")).toContain("enzyme-adapter-react-17");
+  });
+
+  it("batches patch/minor and sequences majors with --all", async () => {
+    const plan = await runPlan({
+      projectRoot: join(FIXTURES_DIR, "express-old-node"),
+      all: true,
+      packDirs: [PACKS_DIR],
+      scanOptions: {
+        registryClient: {
+          getPackageSummary: (name) => {
+            if (name === "express") {
+              return Promise.resolve({
+                name: "express",
+                latest: "4.21.1",
+                latestPublishedAt: "2026-10-01T00:00:00Z",
+                hasProvenance: true,
+                installScripts: [],
+                maintainersChanged: false,
+              });
+            }
+            if (name === "jsonwebtoken") {
+              return Promise.resolve({
+                name: "jsonwebtoken",
+                latest: "9.0.2",
+                latestPublishedAt: "2026-10-01T00:00:00Z",
+                hasProvenance: true,
+                installScripts: [],
+                maintainersChanged: false,
+              });
+            }
+            return Promise.resolve(undefined);
+          },
+        },
+        osvClient: OFFLINE_MOCKS.osvClient,
+        eolClient: OFFLINE_MOCKS.eolClient,
+      },
+      writePlan: false,
+      now: FIXED_NOW,
+    });
+
+    expect(plan.steps[0]?.packId).toBe("generic-patch-minor");
+    expect(plan.steps[0]?.dependencyChanges).toEqual([{ name: "express", to: "^4.21.1" }]);
+    expect(plan.steps[1]?.packId).toBe("generic-major");
+    expect(plan.steps[1]?.dependencyChanges).toEqual([{ name: "jsonwebtoken", to: "^9.0.2" }]);
+  });
+});

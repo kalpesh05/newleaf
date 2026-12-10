@@ -1,0 +1,21 @@
+{
+  "name": "newleaf",
+  "version": "0.0.1",
+  "description": "Safe, verified upgrades and migrations for legacy JavaScript and TypeScript projects",
+  "type": "module",
+  "bin": {
+    "newleaf": "./dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@newleaf/core": "workspace:*",
+    "commander": "^13.1.0"
+  }
+}

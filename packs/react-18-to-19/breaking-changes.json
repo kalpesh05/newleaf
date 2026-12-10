@@ -1,0 +1,13 @@
+[
+  {
+    "id": "react19-removed-apis",
+    "title": "Removed ReactDOM.render, propTypes, and string refs",
+    "severity": "high",
+    "category": "api-removal",
+    "description": "React 19 removes deprecated APIs including ReactDOM.render, propTypes, and legacy context.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": ["Run official React 19 codemods and replace removed APIs."],
+    "sources": ["https://react.dev/blog/2024/04/25/react-19-upgrade-guide"]
+  }
+]

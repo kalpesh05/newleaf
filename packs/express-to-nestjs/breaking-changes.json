@@ -1,0 +1,17 @@
+[
+  {
+    "id": "express-to-nestjs-strangler",
+    "title": "Route-by-route strangler migration from Express routers to NestJS modules",
+    "severity": "high",
+    "category": "tooling",
+    "description": "Migrating Express to NestJS should be performed module by module using NestExpressApplication while preserving middleware ordering and HTTP response parity.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": [
+      "Bootstrap NestJS alongside existing Express routes.",
+      "Convert one Express router at a time into a NestJS @Controller and @Injectable service.",
+      "Verify route parity using the HTTP replay verifier before removing the legacy Express route."
+    ],
+    "sources": ["https://docs.nestjs.com/techniques/performance"]
+  }
+]

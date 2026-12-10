@@ -1,0 +1,16 @@
+{
+  "dependencyMoves": [
+    { "name": "@nestjs/core", "to": "^10.0.0" },
+    { "name": "@nestjs/common", "to": "^10.0.0" },
+    { "name": "@nestjs/platform-express", "to": "^10.0.0" }
+  ],
+  "companions": [
+    { "name": "rxjs", "minForTarget": "7.0.0", "reason": "NestJS 10 targets RxJS 7+." }
+  ],
+  "incompatible": [],
+  "replacements": [],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "typecheck", "test"]
+  }
+}

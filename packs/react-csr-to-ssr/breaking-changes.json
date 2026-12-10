@@ -1,0 +1,17 @@
+[
+  {
+    "id": "react-ssr-browser-globals",
+    "title": "Browser globals (window, document, localStorage) fail during SSR",
+    "severity": "high",
+    "category": "runtime",
+    "description": "Code executing at module scope or render time must guard against undefined window/document/localStorage on the server.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": [
+      "Replace createRoot with hydrateRoot in the client entry.",
+      "Add server entry using renderToPipeableStream or renderToString.",
+      "Move window/document/localStorage access into useEffect or typeof window !== 'undefined' guards."
+    ],
+    "sources": ["https://react.dev/reference/react-dom/client/hydrateRoot"]
+  }
+]

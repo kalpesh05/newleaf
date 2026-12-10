@@ -1,0 +1,33 @@
+{
+  "apiVersion": 1,
+  "id": "express-js-to-ts",
+  "title": "Express JavaScript to TypeScript",
+  "kind": "migration",
+  "subject": "express",
+  "from": ">=4.0.0 <6.0.0",
+  "to": "4.x-ts",
+  "status": "draft",
+  "confidence": "medium",
+  "lastVerified": "2026-12-09",
+  "maintainers": ["newleaf-team"],
+  "sources": [
+    {
+      "title": "TypeScript Migrating from JavaScript",
+      "url": "https://www.typescriptlang.org/docs/handbook/migrating-from-javascript.html"
+    }
+  ],
+  "files": {
+    "breakingChanges": "breaking-changes.json",
+    "rules": "rules.json",
+    "notes": "notes.md"
+  },
+  "transforms": [
+    {
+      "id": "init-express-ts",
+      "type": "ts-morph",
+      "path": "transforms/init-express-ts.mjs",
+      "appliesTo": ["**/*.js"],
+      "risk": "medium"
+    }
+  ]
+}

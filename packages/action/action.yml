@@ -1,0 +1,31 @@
+name: "NewLeaf Upgrade & Audit"
+description: "Scan, plan, and apply safe, verified upgrades for JS/TS projects"
+inputs:
+  mode:
+    description: "Action mode: scan, plan, or apply"
+    required: false
+    default: "scan"
+  directory:
+    description: "Target project directory"
+    required: false
+    default: "."
+  targets:
+    description: "Space-separated upgrade targets (for plan mode)"
+    required: false
+    default: ""
+  step:
+    description: "Step ID (for apply mode)"
+    required: false
+    default: ""
+  offline:
+    description: "Run without network requests"
+    required: false
+    default: "false"
+outputs:
+  grade:
+    description: "Upgrade health grade (A-F)"
+  report-markdown:
+    description: "Markdown report output"
+runs:
+  using: "node20"
+  main: "dist/index.js"

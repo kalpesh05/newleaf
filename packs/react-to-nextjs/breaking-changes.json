@@ -1,0 +1,17 @@
+[
+  {
+    "id": "react-to-next-routing-and-client-boundaries",
+    "title": "File-based App Router, 'use client' directives, and NEXT_PUBLIC_ env vars",
+    "severity": "high",
+    "category": "tooling",
+    "description": "Converting a React SPA to Next.js replaces client-only routers with Next.js App/Pages Router, requires 'use client' on interactive components, and renames REACT_APP_/VITE_ env vars to NEXT_PUBLIC_.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": [
+      "Install next and add app/layout.tsx and next.config.ts.",
+      "Add 'use client' to components using hooks or browser APIs.",
+      "Migrate react-router-dom routes to app/ folders and next/link."
+    ],
+    "sources": ["https://nextjs.org/docs/app/building-your-application/upgrading/from-vite"]
+  }
+]

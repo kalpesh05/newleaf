@@ -1,0 +1,13 @@
+[
+  {
+    "id": "node20-url-parse-and-native",
+    "title": "Native addons and URL/TLS stricter defaults",
+    "severity": "medium",
+    "category": "runtime",
+    "description": "Node 20 updates V8 and Ada URL parser; native modules should be rebuilt.",
+    "detect": ["native-module-present"],
+    "autoFix": null,
+    "manualSteps": ["Rebuild native modules and verify URL parsing behavior."],
+    "sources": ["https://nodejs.org/en/blog/release/v20.0.0"]
+  }
+]

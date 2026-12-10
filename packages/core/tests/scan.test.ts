@@ -1,0 +1,193 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  renderScanMarkdown,
+  renderScanTerminal,
+  renderUpgradeHealthBadgeSvg,
+  runScan,
+  type EndOfLifeClient,
+  type NodeCycle,
+  type OsvClient,
+  type OsvVulnerability,
+  type RegistryClient,
+  type RegistryPackageSummary,
+} from "../src/index.js";
+
+const FIXTURES_DIR = resolve(import.meta.dirname, "../../../fixtures");
+const FIXED_NOW = new Date("2026-12-09T12:00:00Z");
+
+const MOCK_CYCLES: NodeCycle[] = [
+  { cycle: "14", eol: "2023-04-30" },
+  { cycle: "16", eol: "2023-09-11" },
+  { cycle: "18", eol: "2025-04-30" },
+  { cycle: "20", eol: "2026-04-30" },
+  { cycle: "22", eol: "2027-04-30" },
+];
+
+function createMockClients(
+  registryData: Record<string, RegistryPackageSummary>,
+  osvData: Record<string, OsvVulnerability[]>,
+): { registryClient: RegistryClient; osvClient: OsvClient; eolClient: EndOfLifeClient } {
+  return {
+    registryClient: {
+      getPackageSummary: (name) => Promise.resolve(registryData[name]),
+    },
+    osvClient: {
+      queryBatch: (queries) => {
+        const map = new Map<string, OsvVulnerability[]>();
+        for (const q of queries) {
+          const key = `${q.name}@${q.version}`;
+          map.set(key, osvData[key] ?? []);
+        }
+        return Promise.resolve(map);
+      },
+    },
+    eolClient: {
+      getNodeCycles: () => Promise.resolve(MOCK_CYCLES),
+    },
+  };
+}
+
+describe("newleaf scan engine", () => {
+  it("detects EOL Node, CVEs, deprecated packages, and suggests Express migrations", async () => {
+    const clients = createMockClients(
+      {
+        express: {
+          name: "express",
+          latest: "5.0.1",
+          hasProvenance: true,
+          installScripts: [],
+          maintainersChanged: false,
+        },
+        jsonwebtoken: {
+          name: "jsonwebtoken",
+          latest: "9.0.2",
+          hasProvenance: false,
+          installScripts: [],
+          maintainersChanged: false,
+        },
+        request: {
+          name: "request",
+          latest: "2.88.2",
+          deprecated: "request has been deprecated",
+          hasProvenance: false,
+          installScripts: [],
+          maintainersChanged: false,
+        },
+      },
+      {
+        "jsonwebtoken@8.5.1": [
+          {
+            id: "GHSA-8cf7-32gw-wr33",
+            summary: "Improper verification of cryptographic signature",
+            severity: "high",
+            references: ["https://osv.dev/vulnerability/GHSA-8cf7-32gw-wr33"],
+          },
+        ],
+      },
+    );
+
+    const result = await runScan({
+      projectRoot: join(FIXTURES_DIR, "express-old-node"),
+      ...clients,
+      now: FIXED_NOW,
+    });
+
+    expect(result.project.packageManager).toBe("npm");
+    expect(result.project.language).toBe("js");
+    expect(result.exposure.eolNodeCount).toBeGreaterThanOrEqual(1);
+    expect(result.exposure.vulnerableCount).toBe(1);
+    expect(result.exposure.deprecatedCount).toBe(1);
+    expect(result.exposure.overallGrade).toBe("F");
+
+    const pathIds = result.suggestedPaths.map((p) => p.id);
+    expect(pathIds).toContain("upgrade-node-lts");
+    expect(pathIds).toContain("migrate-express-ts");
+    expect(pathIds).toContain("migrate-express-nestjs");
+
+    const terminal = renderScanTerminal(result);
+    expect(terminal).toContain("CRITICAL");
+    expect(terminal).toContain("jsonwebtoken");
+
+    const md = renderScanMarkdown(result);
+    expect(md).toContain("## Full Dependency & Security Inventory");
+    expect(md).toContain("GHSA-8cf7-32gw-wr33");
+
+    const svg = renderUpgradeHealthBadgeSvg(result);
+    expect(svg).toContain("<svg");
+    expect(svg).toContain("F (1 CVE)");
+  });
+
+  it("detects React 17 stack, suggests React upgrades, CSR->SSR, and Next.js migration", async () => {
+    const clients = createMockClients(
+      {
+        react: {
+          name: "react",
+          latest: "19.0.0",
+          latestPublishedAt: "2026-12-08T00:00:00Z",
+          hasProvenance: true,
+          installScripts: [],
+          maintainersChanged: true,
+        },
+      },
+      {},
+    );
+
+    const result = await runScan({
+      projectRoot: join(FIXTURES_DIR, "react-17-app"),
+      ...clients,
+      now: FIXED_NOW,
+    });
+
+    expect(result.project.language).toBe("ts");
+    const pathIds = result.suggestedPaths.map((p) => p.id);
+    expect(pathIds).toContain("upgrade-react");
+    expect(pathIds).toContain("migrate-react-ssr");
+    expect(pathIds).toContain("migrate-react-nextjs");
+
+    const supplyFindings = result.findings.filter((f) => f.kind === "supply_chain");
+    expect(supplyFindings.length).toBeGreaterThanOrEqual(1);
+    expect(supplyFindings[0]?.evidence.join(" ")).toContain("7-day cooldown");
+  });
+
+  it("flags native addon modules", async () => {
+    const clients = createMockClients({}, {});
+    const result = await runScan({
+      projectRoot: join(FIXTURES_DIR, "native-module-app"),
+      ...clients,
+      now: FIXED_NOW,
+    });
+
+    expect(result.exposure.nativeModuleCount).toBeGreaterThanOrEqual(1);
+    expect(result.findings.some((f) => f.id === "incompatible:native:sharp")).toBe(true);
+  });
+
+  it("flags conflicting Node version hints across files", async () => {
+    const clients = createMockClients({}, {});
+    const result = await runScan({
+      projectRoot: join(FIXTURES_DIR, "conflicting-node-hints"),
+      ...clients,
+      now: FIXED_NOW,
+    });
+
+    expect(result.findings.some((f) => f.id === "incompatible:node-version-mismatch")).toBe(true);
+  });
+
+  it("throws E_NO_LOCKFILE when no lockfile exists", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-nolock-"));
+    try {
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "no-lock", version: "1.0.0" }),
+      );
+      await expect(runScan({ projectRoot: dir, offline: true })).rejects.toMatchObject({
+        name: "NewLeafError",
+        code: "E_NO_LOCKFILE",
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

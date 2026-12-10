@@ -1,0 +1,21 @@
+{
+  "name": "@newleaf/mcp",
+  "version": "0.0.1",
+  "description": "MCP server wrapper over @newleaf/core",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "newleaf-mcp": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.11.0",
+    "@newleaf/core": "workspace:*",
+    "zod": "^3.24.1"
+  }
+}

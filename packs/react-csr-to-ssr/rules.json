@@ -1,0 +1,21 @@
+{
+  "dependencyMoves": [],
+  "companions": [
+    {
+      "name": "react",
+      "minForTarget": "18.0.0",
+      "reason": "renderToPipeableStream and hydrateRoot require React 18+."
+    },
+    {
+      "name": "react-dom",
+      "minForTarget": "18.0.0",
+      "reason": "Streaming SSR and hydrateRoot live in react-dom@18+."
+    }
+  ],
+  "incompatible": [],
+  "replacements": [],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "typecheck", "test"]
+  }
+}

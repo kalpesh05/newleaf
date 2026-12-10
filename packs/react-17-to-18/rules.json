@@ -1,0 +1,32 @@
+{
+  "dependencyMoves": [
+    { "name": "react", "to": "^18.0.0" },
+    { "name": "react-dom", "to": "^18.0.0" }
+  ],
+  "companions": [
+    {
+      "name": "@testing-library/react",
+      "minForTarget": "13.0.0",
+      "reason": "Older versions rely on the legacy ReactDOM.render API."
+    },
+    {
+      "name": "@types/react",
+      "to": "^18.0.0",
+      "onlyIf": "typescript",
+      "reason": "React 18 type definitions remove implicit children from FC."
+    }
+  ],
+  "incompatible": [
+    {
+      "name": "enzyme-adapter-react-17",
+      "reason": "No official React 18 Enzyme adapter exists.",
+      "suggest": ["@testing-library/react"]
+    }
+  ],
+  "replacements": [],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "typecheck", "test"],
+    "extraNotes": "Strict Mode runs effects twice in development."
+  }
+}

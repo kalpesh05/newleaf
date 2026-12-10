@@ -1,0 +1,13 @@
+[
+  {
+    "id": "nestjs11-express5-and-node20",
+    "title": "Requires Node 20+ and updates Express/Fastify adapters",
+    "severity": "high",
+    "category": "runtime",
+    "description": "NestJS 11 drops Node 16/18 and updates Express 5 path matching behavior.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": ["Verify route wildcards and Node >=20 before upgrading."],
+    "sources": ["https://docs.nestjs.com/migration-guide"]
+  }
+]

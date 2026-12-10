@@ -1,0 +1,25 @@
+# NewLeaf
+
+> Safe, verified upgrades and migrations for legacy JavaScript and TypeScript projects.
+
+## Docs
+- [Quickstart](quickstart.md)
+- [Safety Model](safety-model.md)
+- [Writing a Pack](writing-a-pack.md)
+- [FAQ](faq.md)
+
+## Upgrade & Migration Guides
+- [Express JavaScript to TypeScript](guides/express-js-to-ts.md): migration (draft)
+- [Express to NestJS (Guided Strangler Migration)](guides/express-to-nestjs.md): migration (draft)
+- [NestJS 10 to 11](guides/nestjs-10-to-11.md): version-upgrade (draft)
+- [NestJS 9 to 10](guides/nestjs-9-to-10.md): version-upgrade (draft)
+- [Next.js 13 to 14](guides/next-13-to-14.md): version-upgrade (draft)
+- [Next.js 14 to 15](guides/next-14-to-15.md): version-upgrade (draft)
+- [Node 14 to 16](guides/node-14-to-16.md): version-upgrade (draft)
+- [Node 16 to 18](guides/node-16-to-18.md): version-upgrade (draft)
+- [Node 18 to 20](guides/node-18-to-20.md): version-upgrade (draft)
+- [Node 20 to 22](guides/node-20-to-22.md): version-upgrade (draft)
+- [React 17 to 18](guides/react-17-to-18.md): version-upgrade (draft)
+- [React 18 to 19](guides/react-18-to-19.md): version-upgrade (draft)
+- [React CSR to SSR](guides/react-csr-to-ssr.md): migration (draft)
+- [React SPA to Next.js](guides/react-to-nextjs.md): migration (draft)

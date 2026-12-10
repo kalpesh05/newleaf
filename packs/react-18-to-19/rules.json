@@ -1,0 +1,20 @@
+{
+  "dependencyMoves": [
+    { "name": "react", "to": "^19.0.0" },
+    { "name": "react-dom", "to": "^19.0.0" }
+  ],
+  "companions": [
+    {
+      "name": "@types/react",
+      "to": "^19.0.0",
+      "onlyIf": "typescript",
+      "reason": "React 19 requires updated TypeScript definitions."
+    }
+  ],
+  "incompatible": [],
+  "replacements": [],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "typecheck", "test"]
+  }
+}

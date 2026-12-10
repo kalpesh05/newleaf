@@ -1,0 +1,11 @@
+node_modules
+dist
+.newleaf
+coverage
+*.pdf
+.DS_Store
+.agents
+pnpm-lock.yaml
+fixtures
+packs/**/fixtures
+packs/**/transforms

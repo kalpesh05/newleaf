@@ -1,0 +1,13 @@
+[
+  {
+    "id": "node22-require-esm",
+    "title": "V8 12.4 and ESM/native addon updates",
+    "severity": "medium",
+    "category": "runtime",
+    "description": "Node 22 updates V8 and removes legacy experimental flags.",
+    "detect": ["native-module-present"],
+    "autoFix": null,
+    "manualSteps": ["Verify native addons and test suite under Node 22."],
+    "sources": ["https://nodejs.org/en/blog/release/v22.0.0"]
+  }
+]

@@ -1,0 +1,14 @@
+{
+  "dependencyMoves": [
+    { "name": "@nestjs/core", "to": "^11.0.0" },
+    { "name": "@nestjs/common", "to": "^11.0.0" },
+    { "name": "@nestjs/platform-express", "to": "^11.0.0" }
+  ],
+  "companions": [],
+  "incompatible": [],
+  "replacements": [],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "typecheck", "test"]
+  }
+}

@@ -1,0 +1,408 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { Command } from "commander";
+import {
+  AnthropicProvider,
+  OpenAICompatibleProvider,
+  NewLeafError,
+  createLogger,
+  getStatus,
+  loadApplyState,
+  loadConfig,
+  loadPacksFromDirs,
+  renderLlmsTxt,
+  renderPackGuideMarkdown,
+  renderPlanTerminal,
+  renderScanMarkdown,
+  renderScanTerminal,
+  renderUpgradeHealthBadgeSvg,
+  runApply,
+  runPackTest,
+  runPlan,
+  runRollback,
+  runScan,
+  scaffoldPack,
+  type LlmProvider,
+} from "@newleaf/core";
+
+export const CLI_VERSION = "0.0.1";
+
+export function createProgram(): Command {
+  const program = new Command();
+
+  program
+    .name("newleaf")
+    .description("Safe, verified upgrades and migrations for JS/TS projects")
+    .version(CLI_VERSION)
+    .option("--json", "Output machine-readable JSON", false)
+    .option("--verbose", "Print detailed logs", false);
+
+  program
+    .command("scan")
+    .description("Scan project dependencies, Node EOL, advisories, and upgrade paths")
+    .option("--dir <path>", "Target project directory", ".")
+    .option("--format <format>", "Output format (terminal, md, json)", "terminal")
+    .option("--offline", "Use cached data only without network requests", false)
+    .option("--badge <file>", "Write an upgrade-health SVG badge to the given path")
+    .action(
+      async (
+        opts: { dir: string; format: string; offline: boolean; badge?: string },
+        cmd: Command,
+      ) => {
+        const globals = cmd.optsWithGlobals<{ json?: boolean; verbose?: boolean }>();
+        const logger = createLogger({ level: globals.verbose ? "debug" : "silent" });
+        const projectRoot = resolve(opts.dir);
+        const outputFormat = globals.json ? "json" : opts.format;
+
+        try {
+          logger.debug(`Scanning project at ${projectRoot}`);
+          const result = await runScan({
+            projectRoot,
+            offline: opts.offline,
+          });
+
+          if (opts.badge) {
+            const svg = renderUpgradeHealthBadgeSvg(result);
+            await writeFile(resolve(opts.badge), svg, "utf8");
+          }
+
+          if (outputFormat === "json") {
+            process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+          } else if (outputFormat === "md") {
+            process.stdout.write(renderScanMarkdown(result));
+          } else {
+            process.stdout.write(renderScanTerminal(result));
+          }
+
+          const hasCriticalOrHigh = result.findings.some(
+            (f) => f.severity === "critical" || f.severity === "high",
+          );
+          process.exitCode = hasCriticalOrHigh ? 1 : 0;
+        } catch (error) {
+          if (error instanceof NewLeafError) {
+            process.stderr.write(`${error.format()}\n`);
+            process.exitCode = 2;
+            return;
+          }
+          throw error;
+        }
+      },
+    );
+
+  program
+    .command("plan")
+    .description("Generate an ordered, safe upgrade or migration plan")
+    .argument("[targets...]", "Optional targets (e.g. node@22 react@19)")
+    .option("--dir <path>", "Target project directory", ".")
+    .option("--target <id>", "Specific upgrade or migration pack target")
+    .option("--all", "Plan upgrades for all outdated packages", false)
+    .option("--suggest", "Suggest possible upgrade and migration paths", false)
+    .option("--offline", "Use cached data only without network requests", false)
+    .option("--no-write", "Do not write .newleaf/plan.json")
+    .action(
+      async (
+        targets: string[],
+        opts: {
+          dir: string;
+          target?: string;
+          all: boolean;
+          suggest: boolean;
+          offline: boolean;
+          write: boolean;
+        },
+        cmd: Command,
+      ) => {
+        const globals = cmd.optsWithGlobals<{ json?: boolean; verbose?: boolean }>();
+        const projectRoot = resolve(opts.dir);
+
+        try {
+          if (opts.suggest) {
+            const scan = await runScan({ projectRoot, offline: opts.offline });
+            if (globals.json) {
+              process.stdout.write(`${JSON.stringify(scan.suggestedPaths, null, 2)}\n`);
+            } else {
+              for (const p of scan.suggestedPaths) {
+                process.stdout.write(`- [${p.kind}] ${p.title} -> ${p.command}\n`);
+              }
+            }
+            return;
+          }
+
+          const allTargets = opts.target ? [...targets, opts.target] : targets;
+          const plan = await runPlan({
+            projectRoot,
+            targets: allTargets,
+            all: opts.all,
+            scanOptions: { offline: opts.offline },
+            writePlan: opts.write,
+          });
+
+          if (globals.json) {
+            process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
+          } else {
+            process.stdout.write(renderPlanTerminal(plan));
+          }
+        } catch (error) {
+          if (error instanceof NewLeafError) {
+            process.stderr.write(`${error.format()}\n`);
+            process.exitCode = 2;
+            return;
+          }
+          throw error;
+        }
+      },
+    );
+
+  program
+    .command("apply")
+    .description("Apply one upgrade step on an isolated git branch")
+    .requiredOption("--step <id>", "Step ID to apply")
+    .option("--dir <path>", "Target project directory", ".")
+    .option("--dry-run", "Preview changes without modifying files", false)
+    .option("--skip-install", "Skip package manager install", false)
+    .action(
+      async (
+        opts: { step: string; dir: string; dryRun: boolean; skipInstall: boolean },
+        cmd: Command,
+      ) => {
+        const globals = cmd.optsWithGlobals<{ json?: boolean; verbose?: boolean }>();
+        const logger = createLogger({ level: globals.verbose ? "debug" : "silent" });
+        const projectRoot = resolve(opts.dir);
+
+        try {
+          const config = await loadConfig(projectRoot);
+          let llmProvider: LlmProvider | undefined;
+          if (config.repair.enabled && config.llm) {
+            llmProvider =
+              config.llm.provider === "anthropic"
+                ? new AnthropicProvider({
+                    model: config.llm.model,
+                    apiKeyEnv: config.llm.apiKeyEnv,
+                  })
+                : new OpenAICompatibleProvider({
+                    name: config.llm.provider,
+                    model: config.llm.model,
+                    apiKeyEnv: config.llm.apiKeyEnv,
+                    ...(config.llm.baseUrl !== undefined ? { baseUrl: config.llm.baseUrl } : {}),
+                  });
+          }
+
+          const result = await runApply({
+            projectRoot,
+            stepId: opts.step,
+            dryRun: opts.dryRun,
+            skipInstall: opts.skipInstall,
+            config,
+            ...(llmProvider !== undefined ? { llmProvider } : {}),
+            logger,
+          });
+
+          if (globals.json) {
+            process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+          } else {
+            process.stdout.write(
+              `Step ${result.stepId} (${result.branch}): ${result.status} | commits=${String(result.commits.length)} | unresolved=${String(result.unresolved.length)}\n`,
+            );
+            for (const item of result.unresolved) {
+              process.stdout.write(`  - ${item}\n`);
+            }
+          }
+          process.exitCode = result.status === "success" ? 0 : 1;
+        } catch (error) {
+          if (error instanceof NewLeafError) {
+            process.stderr.write(`${error.format()}\n`);
+            process.exitCode = 2;
+            return;
+          }
+          throw error;
+        }
+      },
+    );
+
+  program
+    .command("status")
+    .description("Show progress of the current upgrade plan")
+    .option("--dir <path>", "Target project directory", ".")
+    .action(async (opts: { dir: string }, cmd: Command) => {
+      const globals = cmd.optsWithGlobals<{ json?: boolean }>();
+      const projectRoot = resolve(opts.dir);
+
+      try {
+        const entries = await getStatus(projectRoot);
+        if (globals.json) {
+          process.stdout.write(`${JSON.stringify(entries, null, 2)}\n`);
+        } else {
+          for (const e of entries) {
+            process.stdout.write(
+              `[${e.stepId}] ${e.status.padEnd(11)} ${e.title}${e.branch ? ` (${e.branch})` : ""}\n`,
+            );
+          }
+        }
+      } catch (error) {
+        if (error instanceof NewLeafError) {
+          process.stderr.write(`${error.format()}\n`);
+          process.exitCode = 2;
+          return;
+        }
+        throw error;
+      }
+    });
+
+  program
+    .command("rollback")
+    .description("Roll back an applied upgrade step")
+    .requiredOption("--step <id>", "Step ID to roll back")
+    .option("--dir <path>", "Target project directory", ".")
+    .action(async (opts: { step: string; dir: string }, cmd: Command) => {
+      const globals = cmd.optsWithGlobals<{ json?: boolean }>();
+      const projectRoot = resolve(opts.dir);
+
+      try {
+        const res = await runRollback({ projectRoot, stepId: opts.step });
+        if (globals.json) {
+          process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+        } else {
+          process.stdout.write(
+            `Rolled back ${res.stepId} -> ${res.restoredBranch} (${res.restoredCommit})\n`,
+          );
+        }
+      } catch (error) {
+        if (error instanceof NewLeafError) {
+          process.stderr.write(`${error.format()}\n`);
+          process.exitCode = 2;
+          return;
+        }
+        throw error;
+      }
+    });
+
+  program
+    .command("report")
+    .description("Render scan or upgrade results")
+    .option("--dir <path>", "Target project directory", ".")
+    .option("--format <format>", "Output format (terminal, md, json)", "terminal")
+    .action(async (opts: { dir: string; format: string }, cmd: Command) => {
+      const globals = cmd.optsWithGlobals<{ json?: boolean }>();
+      const projectRoot = resolve(opts.dir);
+      const state = await loadApplyState(projectRoot);
+
+      if (globals.json || opts.format === "json") {
+        process.stdout.write(`${JSON.stringify(state, null, 2)}\n`);
+        return;
+      }
+
+      const steps = Object.values(state.steps);
+      if (steps.length === 0) {
+        process.stdout.write("No applied steps recorded yet.\n");
+        return;
+      }
+
+      for (const s of steps) {
+        process.stdout.write(
+          `${opts.format === "md" ? "## " : ""}${s.stepId} (${s.branch}) — ${s.status}\n`,
+        );
+        for (const u of s.unresolved) {
+          process.stdout.write(`- Unresolved: ${u}\n`);
+        }
+      }
+    });
+
+  const packCmd = program.command("pack").description("Author and test upgrade packs");
+
+  packCmd
+    .command("new")
+    .description("Scaffold a new upgrade pack")
+    .argument("<id>", "Pack ID (e.g. react-17-to-18)")
+    .option("--packs-dir <path>", "Packs root directory", "packs")
+    .action(async (id: string, opts: { packsDir: string }, cmd: Command) => {
+      const globals = cmd.optsWithGlobals<{ json?: boolean }>();
+      try {
+        const packDir = await scaffoldPack(resolve(opts.packsDir), id);
+        if (globals.json) {
+          process.stdout.write(`${JSON.stringify({ ok: true, packId: id, packDir }, null, 2)}\n`);
+        } else {
+          process.stdout.write(`Scaffolded pack ${id} at ${packDir}\n`);
+        }
+      } catch (error) {
+        if (error instanceof NewLeafError) {
+          process.stderr.write(`${error.format()}\n`);
+          process.exitCode = 2;
+          return;
+        }
+        throw error;
+      }
+    });
+
+  packCmd
+    .command("test")
+    .description("Run fixture and idempotency tests for a pack")
+    .argument("<id>", "Pack ID")
+    .option("--packs-dir <path>", "Packs root directory", "packs")
+    .action(async (id: string, opts: { packsDir: string }, cmd: Command) => {
+      const globals = cmd.optsWithGlobals<{ json?: boolean }>();
+      try {
+        const result = await runPackTest(resolve(opts.packsDir, id));
+        if (globals.json) {
+          process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        } else {
+          process.stdout.write(
+            `Pack ${result.packId}: ${result.passed ? "PASS" : "FAIL"} (idempotent=${String(result.idempotent)})\n`,
+          );
+          for (const diff of result.diffs) {
+            process.stdout.write(`  - ${diff}\n`);
+          }
+        }
+        process.exitCode = result.passed ? 0 : 1;
+      } catch (error) {
+        if (error instanceof NewLeafError) {
+          process.stderr.write(`${error.format()}\n`);
+          process.exitCode = 2;
+          return;
+        }
+        throw error;
+      }
+    });
+
+  packCmd
+    .command("guides")
+    .description("Render public Markdown guides and llms.txt from packs")
+    .option("--packs-dir <path>", "Packs root directory", "packs")
+    .option("--out <dir>", "Output docs directory", "docs")
+    .action(async (opts: { packsDir: string; out: string }, cmd: Command) => {
+      const globals = cmd.optsWithGlobals<{ json?: boolean }>();
+      const outDir = resolve(opts.out);
+      const guidesDir = join(outDir, "guides");
+      await mkdir(guidesDir, { recursive: true });
+
+      const packs = await loadPacksFromDirs([resolve(opts.packsDir)]);
+      for (const pack of packs) {
+        await writeFile(
+          join(guidesDir, `${pack.manifest.id}.md`),
+          renderPackGuideMarkdown(pack),
+          "utf8",
+        );
+      }
+      await writeFile(join(outDir, "llms.txt"), renderLlmsTxt(packs), "utf8");
+
+      if (globals.json) {
+        process.stdout.write(
+          `${JSON.stringify({ ok: true, count: packs.length, outDir }, null, 2)}\n`,
+        );
+      } else {
+        process.stdout.write(
+          `Generated ${String(packs.length)} guides and llms.txt in ${outDir}\n`,
+        );
+      }
+    });
+
+  return program;
+}
+
+const isEntrypoint =
+  typeof process !== "undefined" &&
+  Array.isArray(process.argv) &&
+  process.argv[1]?.endsWith("index.js");
+
+if (isEntrypoint) {
+  void createProgram().parseAsync();
+}

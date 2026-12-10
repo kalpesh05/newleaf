@@ -1,0 +1,13 @@
+[
+  {
+    "id": "node16-v8-upgrade",
+    "title": "V8 upgraded to 9.0; native addons may require rebuild",
+    "severity": "medium",
+    "category": "runtime",
+    "description": "Native addons compiled against Node 14 ABI must be rebuilt or upgraded for Node 16.",
+    "detect": ["native-module-present"],
+    "autoFix": null,
+    "manualSteps": ["Rebuild or upgrade native dependencies (e.g., node-sass, sharp)."],
+    "sources": ["https://nodejs.org/en/blog/release/v16.0.0"]
+  }
+]

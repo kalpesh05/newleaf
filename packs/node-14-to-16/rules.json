@@ -1,0 +1,20 @@
+{
+  "dependencyMoves": [],
+  "companions": [
+    {
+      "name": "@types/node",
+      "to": "^16.0.0",
+      "onlyIf": "typescript",
+      "reason": "Keep Node type definitions aligned with Node 16."
+    }
+  ],
+  "incompatible": [],
+  "replacements": [
+    { "name": "request", "suggest": ["undici", "axios"], "reason": "Deprecated and unmaintained." }
+  ],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "test"],
+    "extraNotes": "Verify native modules and CI Node version declarations."
+  }
+}

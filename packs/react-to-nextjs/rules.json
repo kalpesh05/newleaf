@@ -1,0 +1,16 @@
+{
+  "dependencyMoves": [],
+  "companions": [{ "name": "next", "to": "^15.0.0", "reason": "Next.js framework package." }],
+  "incompatible": [],
+  "replacements": [
+    {
+      "name": "react-scripts",
+      "suggest": ["next"],
+      "reason": "Create React App is replaced by Next.js."
+    }
+  ],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "typecheck", "test"]
+  }
+}

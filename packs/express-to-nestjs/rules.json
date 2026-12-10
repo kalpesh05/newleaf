@@ -1,0 +1,29 @@
+{
+  "dependencyMoves": [],
+  "companions": [
+    { "name": "@nestjs/core", "to": "^11.0.0", "reason": "Core NestJS runtime." },
+    {
+      "name": "@nestjs/common",
+      "to": "^11.0.0",
+      "reason": "NestJS decorators and HTTP primitives."
+    },
+    {
+      "name": "@nestjs/platform-express",
+      "to": "^11.0.0",
+      "reason": "Express adapter for incremental strangler migration."
+    },
+    {
+      "name": "reflect-metadata",
+      "to": "^0.2.2",
+      "reason": "Required by NestJS dependency injection."
+    },
+    { "name": "rxjs", "to": "^7.8.1", "reason": "Required by NestJS." }
+  ],
+  "incompatible": [],
+  "replacements": [],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "typecheck", "test"],
+    "extraNotes": "Use newleaf HTTP replay diff to confirm migrated routes match legacy Express responses."
+  }
+}

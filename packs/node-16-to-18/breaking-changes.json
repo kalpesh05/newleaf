@@ -1,0 +1,15 @@
+[
+  {
+    "id": "node18-openssl3",
+    "title": "OpenSSL 3 is used; legacy hashes may fail",
+    "severity": "high",
+    "category": "runtime",
+    "description": "Older toolchains (such as webpack 4) can fail under OpenSSL 3 unless upgraded or configured with --openssl-legacy-provider.",
+    "detect": ["webpack-4-in-use"],
+    "autoFix": null,
+    "manualSteps": [
+      "Upgrade webpack to 5.x or set NODE_OPTIONS=--openssl-legacy-provider temporarily."
+    ],
+    "sources": ["https://nodejs.org/en/blog/release/v18.0.0"]
+  }
+]
