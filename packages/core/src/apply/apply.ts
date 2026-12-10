@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { access, cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { loadConfig, type NewLeafConfig } from "../config.js";
 import { NewLeafError } from "../errors.js";
 import type { LlmProvider } from "../llm/provider.js";
@@ -232,6 +232,134 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
     repairAttempts,
     unresolved,
   };
+}
+
+export async function prepareOutDirWorkspace(options: {
+  sourceRoot: string;
+  outDir: string;
+  logger?: Logger;
+}): Promise<string> {
+  const src = resolve(options.sourceRoot);
+  const dest = resolve(options.outDir);
+  const SKIP = new Set(["node_modules", ".git", "dist", "build", ".next", ".newleaf", "coverage"]);
+
+  await cp(src, dest, {
+    recursive: true,
+    filter: (itemPath) => !SKIP.has(basename(itemPath)),
+  });
+
+  // Copy plan.json if it exists so apply can run immediately in the new folder
+  try {
+    const planRaw = await readFile(join(src, ".newleaf", "plan.json"), "utf8");
+    await mkdir(join(dest, ".newleaf"), { recursive: true });
+    await writeFile(join(dest, ".newleaf", "plan.json"), planRaw, "utf8");
+  } catch {
+    // Plan may be created later
+  }
+
+  let hasGit = false;
+  try {
+    await access(join(dest, ".git"));
+    hasGit = true;
+  } catch {
+    hasGit = false;
+  }
+
+  if (!hasGit) {
+    // Ensure .newleaf/ is gitignored in the new project
+    const gitignorePath = join(dest, ".gitignore");
+    let gi = "";
+    try {
+      gi = await readFile(gitignorePath, "utf8");
+    } catch {
+      // No existing .gitignore
+    }
+    if (!gi.includes(".newleaf")) {
+      const prefix = gi.length > 0 && !gi.endsWith("\n") ? "\n" : "";
+      await writeFile(gitignorePath, `${gi}${prefix}.newleaf/\nnode_modules/\n`, "utf8");
+    }
+
+    await runCommand("git", ["init", "-b", "main"], {
+      cwd: dest,
+      ...(options.logger !== undefined ? { logger: options.logger } : {}),
+      throwOnNonZero: true,
+    });
+    await runCommand("git", ["add", "-A"], {
+      cwd: dest,
+      ...(options.logger !== undefined ? { logger: options.logger } : {}),
+      throwOnNonZero: true,
+    });
+    await runCommand("git", ["commit", "-m", "chore: initial copy from source project"], {
+      cwd: dest,
+      ...(options.logger !== undefined ? { logger: options.logger } : {}),
+      throwOnNonZero: true,
+    });
+  }
+
+  return dest;
+}
+
+export async function runApplyAll(options: {
+  projectRoot: string;
+  dryRun?: boolean;
+  skipInstall?: boolean;
+  config?: NewLeafConfig;
+  llmProvider?: LlmProvider;
+  logger?: Logger;
+  onStepComplete?: (result: StepResult) => void;
+}): Promise<StepResult[]> {
+  const root = resolve(options.projectRoot);
+  const plan = await loadPlanFile(root);
+  const state = await loadApplyState(root);
+  const results: StepResult[] = [];
+
+  for (const step of plan.steps) {
+    if (state.steps[step.id]?.status === "success") {
+      continue;
+    }
+    const res = await runApply({
+      projectRoot: root,
+      stepId: step.id,
+      ...(options.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
+      ...(options.skipInstall !== undefined ? { skipInstall: options.skipInstall } : {}),
+      ...(options.config !== undefined ? { config: options.config } : {}),
+      ...(options.llmProvider !== undefined ? { llmProvider: options.llmProvider } : {}),
+      ...(options.logger !== undefined ? { logger: options.logger } : {}),
+    });
+    results.push(res);
+    options.onStepComplete?.(res);
+    if (res.status !== "success") {
+      break;
+    }
+  }
+
+  return results;
+}
+
+export async function runApplyNext(options: {
+  projectRoot: string;
+  dryRun?: boolean;
+  skipInstall?: boolean;
+  config?: NewLeafConfig;
+  llmProvider?: LlmProvider;
+  logger?: Logger;
+}): Promise<StepResult | undefined> {
+  const root = resolve(options.projectRoot);
+  const plan = await loadPlanFile(root);
+  const state = await loadApplyState(root);
+  const nextStep = plan.steps.find((s) => state.steps[s.id]?.status !== "success");
+  if (!nextStep) {
+    return undefined;
+  }
+  return runApply({
+    projectRoot: root,
+    stepId: nextStep.id,
+    ...(options.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
+    ...(options.skipInstall !== undefined ? { skipInstall: options.skipInstall } : {}),
+    ...(options.config !== undefined ? { config: options.config } : {}),
+    ...(options.llmProvider !== undefined ? { llmProvider: options.llmProvider } : {}),
+    ...(options.logger !== undefined ? { logger: options.logger } : {}),
+  });
 }
 
 export async function runRollback(options: {

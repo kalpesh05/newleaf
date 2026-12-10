@@ -6,7 +6,9 @@ import {
   FakeLlmProvider,
   getStatus,
   parseVerifyFailures,
+  prepareOutDirWorkspace,
   runApply,
+  runApplyAll,
   runCommand,
   runPlan,
   runRollback,
@@ -175,6 +177,33 @@ describe("apply, repair, resume, and rollback", () => {
       expect(result.repairAttempts).toBe(2);
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("clones into a new --out-dir folder and applies all steps sequentially without touching source", async () => {
+    const srcDir = await initTempGitRepoFromFixture("express-old-node");
+    const outDir = await mkdtemp(join(tmpdir(), "newleaf-outdir-"));
+    await rm(outDir, { recursive: true, force: true });
+
+    try {
+      await runPlan({
+        projectRoot: srcDir,
+        targets: ["node@18"],
+        packDirs: [PACKS_DIR],
+        scanOptions: OFFLINE_MOCKS,
+      });
+
+      const targetRoot = await prepareOutDirWorkspace({ sourceRoot: srcDir, outDir });
+      const results = await runApplyAll({ projectRoot: targetRoot, skipInstall: true });
+
+      expect(results.map((r) => r.stepId)).toEqual(["s1", "s2"]);
+      expect(results.every((r) => r.status === "success")).toBe(true);
+      expect((await readFile(join(targetRoot, ".nvmrc"), "utf8")).trim()).toBe("18");
+      // Original source project remains untouched at Node 14
+      expect((await readFile(join(srcDir, ".nvmrc"), "utf8")).trim()).toBe("14");
+    } finally {
+      await rm(srcDir, { recursive: true, force: true });
+      await rm(outDir, { recursive: true, force: true });
     }
   });
 });

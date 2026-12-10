@@ -12,6 +12,7 @@ import {
   loadApplyState,
   loadConfig,
   loadPacksFromDirs,
+  prepareOutDirWorkspace,
   renderLlmsTxt,
   renderPackGuideMarkdown,
   renderPlanHtml,
@@ -22,6 +23,8 @@ import {
   renderScanTerminal,
   renderUpgradeHealthBadgeSvg,
   runApply,
+  runApplyAll,
+  runApplyNext,
   runPackTest,
   runPlan,
   runRollback,
@@ -30,7 +33,7 @@ import {
   type LlmProvider,
 } from "newleaf-core";
 
-export const CLI_VERSION = "0.0.7";
+export const CLI_VERSION = "0.0.8";
 
 export function createProgram(): Command {
   const program = new Command();
@@ -204,21 +207,50 @@ export function createProgram(): Command {
 
   program
     .command("apply")
-    .description("Apply one upgrade step on an isolated git branch")
-    .requiredOption("--step <id>", "Step ID to apply")
+    .description("Apply planned upgrade steps on isolated git branches")
+    .option("--step <id>", "Step ID to apply")
+    .option("--next", "Apply the next pending step in the plan", false)
+    .option("--all", "Apply all pending steps sequentially, stopping on first failure", false)
+    .option("--out-dir <path>", "Copy project into a new folder and apply changes there")
     .option("--dir <path>", "Target project directory", ".")
     .option("--dry-run", "Preview changes without modifying files", false)
     .option("--skip-install", "Skip package manager install", false)
     .action(
       async (
-        opts: { step: string; dir: string; dryRun: boolean; skipInstall: boolean },
+        opts: {
+          step?: string;
+          next: boolean;
+          all: boolean;
+          outDir?: string;
+          dir: string;
+          dryRun: boolean;
+          skipInstall: boolean;
+        },
         cmd: Command,
       ) => {
         const globals = cmd.optsWithGlobals<{ json?: boolean; verbose?: boolean }>();
         const logger = createLogger({ level: globals.verbose ? "debug" : "silent" });
-        const projectRoot = resolve(opts.dir);
+        const sourceRoot = resolve(opts.dir);
+
+        if (!opts.step && !opts.next && !opts.all) {
+          process.stderr.write("Usage error: pass --step <id>, --next, or --all.\n");
+          process.exitCode = 3;
+          return;
+        }
 
         try {
+          const projectRoot = opts.outDir
+            ? await prepareOutDirWorkspace({
+                sourceRoot,
+                outDir: resolve(opts.outDir),
+                logger,
+              })
+            : sourceRoot;
+
+          if (opts.outDir && !globals.json) {
+            process.stderr.write(`[newleaf] Created new project workspace at ${projectRoot}\n`);
+          }
+
           const config = await loadConfig(projectRoot);
           let llmProvider: LlmProvider | undefined;
           if (config.repair.enabled && config.llm) {
@@ -236,15 +268,61 @@ export function createProgram(): Command {
                   });
           }
 
-          const result = await runApply({
-            projectRoot,
-            stepId: opts.step,
-            dryRun: opts.dryRun,
-            skipInstall: opts.skipInstall,
-            config,
-            ...(llmProvider !== undefined ? { llmProvider } : {}),
-            logger,
-          });
+          if (opts.all) {
+            const results = await runApplyAll({
+              projectRoot,
+              dryRun: opts.dryRun,
+              skipInstall: opts.skipInstall,
+              config,
+              ...(llmProvider !== undefined ? { llmProvider } : {}),
+              logger,
+              onStepComplete: (r) => {
+                if (!globals.json) {
+                  process.stderr.write(
+                    `[newleaf] Step ${r.stepId} (${r.branch}): ${r.status} | unresolved=${String(r.unresolved.length)}\n`,
+                  );
+                }
+              },
+            });
+            if (globals.json) {
+              process.stdout.write(`${JSON.stringify(results, null, 2)}\n`);
+            } else {
+              process.stdout.write(`Applied ${String(results.length)} step(s).\n`);
+            }
+            const allOk = results.every((r) => r.status === "success");
+            process.exitCode = allOk ? 0 : 1;
+            return;
+          }
+
+          const result = opts.next
+            ? await runApplyNext({
+                projectRoot,
+                dryRun: opts.dryRun,
+                skipInstall: opts.skipInstall,
+                config,
+                ...(llmProvider !== undefined ? { llmProvider } : {}),
+                logger,
+              })
+            : await runApply({
+                projectRoot,
+                stepId: opts.step ?? "",
+                dryRun: opts.dryRun,
+                skipInstall: opts.skipInstall,
+                config,
+                ...(llmProvider !== undefined ? { llmProvider } : {}),
+                logger,
+              });
+
+          if (!result) {
+            if (globals.json) {
+              process.stdout.write(
+                `${JSON.stringify({ ok: true, message: "No pending steps" })}\n`,
+              );
+            } else {
+              process.stdout.write("All planned steps are already complete.\n");
+            }
+            return;
+          }
 
           if (globals.json) {
             process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
