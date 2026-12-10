@@ -12,7 +12,7 @@ const NpmLockV2PackageSchema = z
     optional: z.boolean().optional(),
     peer: z.boolean().optional(),
     hasInstallScript: z.boolean().optional(),
-    engines: z.record(z.string()).optional(),
+    engines: z.union([z.record(z.string()), z.array(z.string())]).optional(),
     peerDependencies: z.record(z.string()).optional(),
     dependencies: z.record(z.string()).optional(),
   })
@@ -107,7 +107,10 @@ function parseNpmLock(rawText: string, pkg: PackageJson): DependencyInfo[] {
     throw new NewLeafError({
       code: "E_CONFIG_INVALID",
       message: "Unsupported package-lock.json structure",
-      likelyCause: validated.error.issues.map((i) => i.message).join("; "),
+      likelyCause: validated.error.issues
+        .slice(0, 5)
+        .map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`)
+        .join("; "),
       nextStep: "Regenerate package-lock.json with npm.",
       cause: validated.error,
     });
@@ -133,6 +136,10 @@ function parseNpmLock(rawText: string, pkg: PackageJson): DependencyInfo[] {
         ...(entry.peer !== undefined ? { peer: entry.peer } : {}),
       });
 
+      const engineNode = Array.isArray(entry.engines)
+        ? entry.engines.find((e) => e.toLowerCase().includes("node"))
+        : entry.engines?.node;
+
       const info: DependencyInfo = {
         name,
         current: entry.version,
@@ -140,7 +147,7 @@ function parseNpmLock(rawText: string, pkg: PackageJson): DependencyInfo[] {
         latest: entry.version,
         kind,
         hasNativeBuild,
-        ...(entry.engines?.node !== undefined ? { engines: entry.engines.node } : {}),
+        ...(engineNode !== undefined ? { engines: engineNode } : {}),
         ...(entry.peerDependencies !== undefined ? { peers: entry.peerDependencies } : {}),
         ...(entry.hasInstallScript ? { installScripts: ["install"] } : {}),
       };

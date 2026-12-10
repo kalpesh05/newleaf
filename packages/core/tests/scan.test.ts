@@ -175,6 +175,34 @@ describe("newleaf scan engine", () => {
     expect(result.findings.some((f) => f.id === "incompatible:node-version-mismatch")).toBe(true);
   });
 
+  it("parses package-lock.json with legacy array engines", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-arr-engines-"));
+    try {
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "legacy-app", version: "1.0.0", dependencies: { glob: "7.0.0" } }),
+      );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify({
+          name: "legacy-app",
+          lockfileVersion: 3,
+          packages: {
+            "": { name: "legacy-app" },
+            "node_modules/glob": {
+              version: "7.0.0",
+              engines: ["node >= 0.8"],
+            },
+          },
+        }),
+      );
+      const result = await runScan({ projectRoot: dir, offline: true });
+      expect(result.dependencies[0]?.engines).toBe("node >= 0.8");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("throws E_NO_LOCKFILE when no lockfile exists", async () => {
     const dir = await mkdtemp(join(tmpdir(), "newleaf-nolock-"));
     try {

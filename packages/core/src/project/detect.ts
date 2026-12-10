@@ -13,7 +13,7 @@ export const PackageJsonSchema = z
     devDependencies: z.record(z.string()).optional(),
     peerDependencies: z.record(z.string()).optional(),
     optionalDependencies: z.record(z.string()).optional(),
-    engines: z.record(z.string()).optional(),
+    engines: z.union([z.record(z.string()), z.array(z.string())]).optional(),
     workspaces: z
       .union([
         z.array(z.string()),
@@ -148,8 +148,13 @@ export async function detectNodeVersionSources(
     sources.push({ source: ".node-version", value: nodeVersion.trim() });
   }
 
-  if (pkg.engines?.node) {
+  if (pkg.engines && !Array.isArray(pkg.engines) && pkg.engines.node) {
     sources.push({ source: "package.json#engines.node", value: pkg.engines.node.trim() });
+  } else if (Array.isArray(pkg.engines)) {
+    const nodeEntry = pkg.engines.find((e) => e.toLowerCase().includes("node"));
+    if (nodeEntry) {
+      sources.push({ source: "package.json#engines", value: nodeEntry.trim() });
+    }
   }
 
   const dockerfile = await readTextIfExists(resolve(projectRoot, "Dockerfile"));
