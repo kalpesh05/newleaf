@@ -97,12 +97,26 @@ const pageExt = isTs ? "tsx" : "jsx";
 
 const files = await walk(projectRoot);
 const discoveredRoutes = [];
+const discoveredSsrRoutes = [];
 
 for (const file of files) {
   const original = await readFile(file, "utf8");
   const updated = rewriteRouterLinks(original);
   if (updated !== original) {
     await writeFile(file, updated, "utf8");
+  }
+
+  // Detect Express/EJS SSR routes (excluding catch-all '*')
+  if (original.includes("res.render(")) {
+    const ssrRegex =
+      /\.(?:get|all)\(\s*["']([^"']+)["'][\s\S]{0,400}?res\.render\(\s*["']([^"']+)["']/g;
+    for (const m of original.matchAll(ssrRegex)) {
+      const routePath = m[1];
+      const template = m[2];
+      if (routePath && template && !routePath.includes("*")) {
+        discoveredSsrRoutes.push({ routePath, template });
+      }
+    }
   }
 
   if (!original.includes("react-router")) continue;
@@ -154,6 +168,21 @@ for (const route of discoveredRoutes) {
   await writeFile(
     targetFile,
     `${importStmt}\n\nexport default function Page() {\n  return <${route.compName} />;\n}\n`,
+    "utf8",
+  );
+}
+
+// Scaffold Server Component stubs for Express/EJS SSR routes not already covered by CSR pages
+for (const ssr of discoveredSsrRoutes) {
+  const subDir = routePathToAppDir(ssr.routePath);
+  const targetDir = subDir ? join(projectRoot, "app", subDir) : join(projectRoot, "app");
+  if ((await exists(join(targetDir, "page.tsx"))) || (await exists(join(targetDir, "page.jsx")))) {
+    continue;
+  }
+  await mkdir(targetDir, { recursive: true });
+  await writeFile(
+    join(targetDir, `page.${pageExt}`),
+    `// Server Component stub migrated from Express SSR template "${ssr.template}"\nexport default function SsrRoutePage() {\n  return (\n    <main>\n      <h1>Migrated SSR Route (${ssr.routePath})</h1>\n      <p>Convert EJS template "${ssr.template}" into this Next.js Server Component.</p>\n    </main>\n  );\n}\n`,
     "utf8",
   );
 }

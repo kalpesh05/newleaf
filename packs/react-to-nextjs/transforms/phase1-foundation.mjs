@@ -162,8 +162,13 @@ if (hasRedux) {
     const abs = join(projectRoot, rel);
     if (await exists(abs)) {
       const storeSrc = await readFile(abs, "utf8");
-      const isDefault = /export\s+default\s+/.test(storeSrc);
-      const hasNamedStore = /export\s+(?:const|let|var)\s+store\b/.test(storeSrc);
+      const stripped = storeSrc
+        .replace(/\/\/.*$/gm, "")
+        .replace(/\/\*[\s\S]*?\*\//g, "");
+      const hasNamedStore =
+        /export\s+(?:const|let|var)\s+store\b/.test(stripped) ||
+        /export\s*\{[^}]*\bstore\b/.test(stripped);
+      const isDefault = !hasNamedStore && /export\s+default\s+/.test(stripped);
       if (isDefault || hasNamedStore) {
         detectedStoreImport = {
           spec: `../${rel.replace(/\.(tsx|jsx|ts|js)$/, "")}`,

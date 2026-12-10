@@ -39,6 +39,12 @@ function transformClientAndEnv(source) {
   out = out.replace(/process\.env\.REACT_APP_([A-Z0-9_]+)/g, "process.env.NEXT_PUBLIC_$1");
   out = out.replace(/import\.meta\.env\.VITE_([A-Z0-9_]+)/g, "process.env.NEXT_PUBLIC_$1");
 
+  // Guard top-level Object.assign(window|document, ...) so SSR evaluation doesn't throw ReferenceError
+  out = out.replace(
+    /^([ \t]*)Object\.assign\(\s*(window|document)\s*,/gm,
+    '$1typeof $2 !== "undefined" && Object.assign($2,',
+  );
+
   const hasUseClient = /^\s*["']use client["'];?/m.test(out);
   if (!hasUseClient && CLIENT_SIGNALS.test(out)) {
     out = `"use client";\n\n${out}`;

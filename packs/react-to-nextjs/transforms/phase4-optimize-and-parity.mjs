@@ -47,6 +47,8 @@ const serverComponentCandidates = [];
 const nextImageOpportunities = [];
 const metadataOpportunities = [];
 const remainingEnvVars = [];
+const ssrRoutes = [];
+const csrRoutes = [];
 
 for (const file of files) {
   const rel = relative(projectRoot, file).replace(/\\/g, "/");
@@ -70,6 +72,31 @@ for (const file of files) {
   }
   if (/process\.env\.REACT_APP_|import\.meta\.env\.VITE_/.test(content)) {
     remainingEnvVars.push(rel);
+  }
+
+  // Detect Express/EJS SSR routes vs React CSR routes
+  if (content.includes("res.render(")) {
+    const ssrRegex =
+      /\.(?:get|all)\(\s*["']([^"']+)["'][\s\S]{0,400}?res\.render\(\s*["']([^"']+)["']/g;
+    for (const m of content.matchAll(ssrRegex)) {
+      if (m[1] && m[2]) {
+        ssrRoutes.push({ path: m[1], template: m[2], file: rel });
+      }
+    }
+  }
+  if (content.includes("react-router")) {
+    const csrRegex = /<Route\b[^>]*\bpath=["']([^"']+)["']/g;
+    for (const m of content.matchAll(csrRegex)) {
+      if (m[1]) {
+        csrRoutes.push({ path: m[1], file: rel });
+      }
+    }
+    const objCsrRegex = /\{\s*path\s*:\s*["']([^"']+)["']\s*,\s*element\s*:/g;
+    for (const m of content.matchAll(objCsrRegex)) {
+      if (m[1]) {
+        csrRoutes.push({ path: m[1], file: rel });
+      }
+    }
   }
 }
 
@@ -102,6 +129,10 @@ const hasBabelRc =
 
 const report = {
   parityChecks: checks,
+  routes: {
+    ssr: ssrRoutes,
+    csr: csrRoutes,
+  },
   optimizations: {
     serverComponentCandidates,
     nextImageOpportunities,
@@ -115,6 +146,12 @@ const mdLines = [
   "",
   "## Parity Checks",
   ...checks.map((c) => `- [${c.ok ? "x" : " "}] ${c.label}`),
+  "",
+  "## Route Classification (SSR vs CSR)",
+  `- Express/EJS SSR routes detected: ${ssrRoutes.length}`,
+  ...ssrRoutes.slice(0, 20).map((r) => `  - \`${r.path}\` -> template \`${r.template}\` (from \`${r.file}\`)`),
+  `- React Router CSR routes detected: ${csrRoutes.length}`,
+  ...csrRoutes.slice(0, 20).map((r) => `  - \`${r.path}\` (from \`${r.file}\`)`),
   "",
   "## Next.js Improvement Opportunities",
   `- Server Component candidates (no client hooks/DOM): ${serverComponentCandidates.length}`,
