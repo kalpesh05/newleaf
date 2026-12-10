@@ -1,7 +1,15 @@
 import { access, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", ".newleaf"]);
+const SKIP_DIRS = new Set([
+  "node_modules",
+  ".git",
+  "dist",
+  "build",
+  ".next",
+  ".newleaf",
+  "public",
+]);
 
 async function exists(filePath) {
   try {
@@ -44,10 +52,12 @@ for (const file of files) {
   const rel = relative(projectRoot, file).replace(/\\/g, "/");
   const content = await readFile(file, "utf8");
 
+  const hasJsx = /<[A-Za-z][A-Za-z0-9.]*[\s/>]|React\.createElement\s*\(/.test(content);
   if (
-    (rel.startsWith("src/") || rel.startsWith("components/")) &&
+    (rel.startsWith("src/") || rel.startsWith("components/") || rel.startsWith("account/")) &&
     !/^\s*["']use client["'];?/m.test(content) &&
-    /\bexport\s+(?:default\s+)?function\b/.test(content)
+    hasJsx &&
+    /\bexport\s+(?:default\s+)?(?:function|const)\b/.test(content)
   ) {
     serverComponentCandidates.push(rel);
   }

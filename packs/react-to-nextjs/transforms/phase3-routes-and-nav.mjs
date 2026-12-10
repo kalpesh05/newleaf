@@ -1,7 +1,16 @@
 import { access, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", ".newleaf", "app"]);
+const SKIP_DIRS = new Set([
+  "node_modules",
+  ".git",
+  "dist",
+  "build",
+  ".next",
+  ".newleaf",
+  "app",
+  "public",
+]);
 
 async function exists(filePath) {
   try {

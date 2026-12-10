@@ -35,6 +35,18 @@ if (pkg && typeof pkg === "object") {
     delete deps["react-scripts"];
     changed = true;
   }
+  const devDeps =
+    pkg.devDependencies && typeof pkg.devDependencies === "object" ? pkg.devDependencies : {};
+  for (const legacyLoader of [
+    "ejs-html-loader",
+    "html-webpack-plugin",
+    "webpack-dev-server",
+  ]) {
+    if (devDeps[legacyLoader]) {
+      delete devDeps[legacyLoader];
+      changed = true;
+    }
+  }
   const scripts = pkg.scripts && typeof pkg.scripts === "object" ? pkg.scripts : {};
   if (scripts.dev !== "next dev") {
     scripts.dev = "next dev";

@@ -1,7 +1,15 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", ".newleaf"]);
+const SKIP_DIRS = new Set([
+  "node_modules",
+  ".git",
+  "dist",
+  "build",
+  ".next",
+  ".newleaf",
+  "public",
+]);
 
 async function walk(dir) {
   const files = [];
@@ -24,7 +32,7 @@ async function walk(dir) {
 }
 
 const CLIENT_SIGNALS =
-  /\b(?:useState|useEffect|useRef|useContext|useReducer|useMemo|useCallback|createContext|window\.|document\.|localStorage\.|sessionStorage\.|navigator\.)/;
+  /\b(?:useState|useEffect|useLayoutEffect|useRef|useContext|useReducer|useMemo|useCallback|useImperativeHandle|useTransition|useDeferredValue|useId|createContext|createRef|window\.|document\.|localStorage\.|sessionStorage\.|navigator\.)|extends\s+(?:React\.)?(?:Component|PureComponent)\b|\bon(?:Click|Change|Submit|KeyDown|KeyUp|MouseEnter|MouseLeave|Focus|Blur)=\s*\{/;
 
 function transformClientAndEnv(source) {
   let out = source;
