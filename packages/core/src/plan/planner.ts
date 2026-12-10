@@ -5,6 +5,7 @@ import semver from "semver";
 import { z } from "zod";
 import { NewLeafError } from "../errors.js";
 import { loadPacksFromDirs, type LoadedPack } from "../pack/index.js";
+import { analyzeProjectArchitecture } from "../project/architecture.js";
 import { runCommand } from "../run-command.js";
 import { runScan, type RunScanOptions } from "../scan/scan.js";
 import { SeveritySchema, type ScanResult, type UpgradePlan, type UpgradeStep } from "../types.js";
@@ -372,6 +373,25 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
         warnings.push(`Pack "${migrationPack.manifest.id}" has status "draft" (unverified).`);
       }
       const { blockers, dependencyChanges } = evaluatePackBlockers(migrationPack, scan);
+      const arch = await analyzeProjectArchitecture(root);
+      if (arch.entryPoints.length > 0) {
+        warnings.push(`Detected entrypoints: ${arch.entryPoints.join(", ")}.`);
+      }
+      if (arch.ssrRoutes.length > 0 || arch.csrRoutes.length > 0) {
+        warnings.push(
+          `Detected ${String(arch.ssrRoutes.length)} SSR route(s) and ${String(arch.csrRoutes.length)} CSR route(s).`,
+        );
+      }
+      if (arch.authGuards.length > 0) {
+        blockers.push(
+          `Detected ${String(arch.authGuards.length)} auth guard/redirect pattern(s) (${[...new Set(arch.authGuards.map((g) => g.kind))].join(", ")}) — verify login/dashboard redirect parity in middleware or root layout.`,
+        );
+      }
+      if (arch.clientEnvVars.length > 0) {
+        blockers.push(
+          `Client code reads non-NEXT_PUBLIC_ env vars (${arch.clientEnvVars.slice(0, 8).join(", ")}) — expose via NEXT_PUBLIC_ or next.config.mjs env.`,
+        );
+      }
       const phases = migrationPack.manifest.phases;
 
       if (phases && phases.length > 0) {

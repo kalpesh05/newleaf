@@ -50,6 +50,7 @@ const remainingEnvVars = [];
 const clientNonPublicEnvVars = new Set();
 const ssrRoutes = [];
 const csrRoutes = [];
+const authGuards = [];
 
 for (const file of files) {
   const rel = relative(projectRoot, file).replace(/\\/g, "/");
@@ -70,6 +71,13 @@ for (const file of files) {
   }
   if (/react-helmet/i.test(content)) {
     metadataOpportunities.push(rel);
+  }
+  if (/\b(?:PrivateRoute|ProtectedRoute|AuthRoute|RequireAuth)\b/.test(content)) {
+    authGuards.push({ kind: "route-guard", file: rel });
+  }
+  const redirMatch = /<(?:Redirect|Navigate)\b[^>]*\bto=["']([^"']+)["']/.exec(content);
+  if (redirMatch?.[1]) {
+    authGuards.push({ kind: "redirect", to: redirMatch[1], file: rel });
   }
   if (/process\.env\.REACT_APP_|import\.meta\.env\.VITE_/.test(content)) {
     remainingEnvVars.push(rel);
@@ -144,6 +152,7 @@ const report = {
     ssr: ssrRoutes,
     csr: csrRoutes,
   },
+  authGuards,
   optimizations: {
     serverComponentCandidates,
     nextImageOpportunities,
@@ -164,6 +173,10 @@ const mdLines = [
   ...ssrRoutes.slice(0, 20).map((r) => `  - \`${r.path}\` -> template \`${r.template}\` (from \`${r.file}\`)`),
   `- React Router CSR routes detected: ${csrRoutes.length}`,
   ...csrRoutes.slice(0, 20).map((r) => `  - \`${r.path}\` (from \`${r.file}\`)`),
+  `- Auth guards & redirects detected: ${authGuards.length}`,
+  ...authGuards
+    .slice(0, 20)
+    .map((g) => `  - ${g.kind}${g.to ? ` -> \`${g.to}\`` : ""} (in \`${g.file}\`)`),
   "",
   "## Next.js Improvement Opportunities",
   `- Server Component candidates (no client hooks/DOM): ${serverComponentCandidates.length}`,

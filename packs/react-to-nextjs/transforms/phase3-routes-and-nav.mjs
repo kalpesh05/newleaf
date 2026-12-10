@@ -187,10 +187,11 @@ for (const ssr of discoveredSsrRoutes) {
   );
 }
 
-// Fallback root page if root app/page.* is still missing and an App entry exists
+// Fallback root page if root app/page.* is still missing
 const rootPageTsx = join(projectRoot, "app", "page.tsx");
 const rootPageJsx = join(projectRoot, "app", "page.jsx");
 if (!(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
+  let rootCreated = false;
   for (const appRel of [
     "src/App.tsx",
     "src/App.jsx",
@@ -200,6 +201,8 @@ if (!(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
     "src/client/App.jsx",
     "src/client/App.ts",
     "src/client/App.js",
+    "src/app/App.tsx",
+    "src/app/App.jsx",
   ]) {
     const appPath = join(projectRoot, appRel);
     if (await exists(appPath)) {
@@ -214,7 +217,98 @@ if (!(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
         `${importLine}\n\nexport default function HomePage() {\n  return <App />;\n}\n`,
         "utf8",
       );
+      rootCreated = true;
       break;
     }
   }
+
+  // Deep fallback: inspect entry files (src/index.*, src/client/index.*, src/main.*) for root component
+  if (!rootCreated) {
+    const WRAPPER_NAMES = new Set([
+      "Provider",
+      "BrowserRouter",
+      "HashRouter",
+      "Router",
+      "PersistGate",
+      "StrictMode",
+      "React.StrictMode",
+      "ThemeProvider",
+    ]);
+    for (const entryRel of [
+      "src/index.tsx",
+      "src/index.jsx",
+      "src/index.js",
+      "src/client/index.tsx",
+      "src/client/index.jsx",
+      "src/client/index.js",
+      "src/main.tsx",
+      "src/main.jsx",
+    ]) {
+      const entryPath = join(projectRoot, entryRel);
+      if (!(await exists(entryPath))) continue;
+      const entrySrc = await readFile(entryPath, "utf8");
+      const entryImports = parseImports(entrySrc);
+      for (const m of entrySrc.matchAll(/<([A-Z][A-Za-z0-9_]*)\b[^>]*\/?>/g)) {
+        const comp = m[1];
+        if (!comp || WRAPPER_NAMES.has(comp)) continue;
+        const imp = entryImports.get(comp);
+        if (!imp || !imp.spec.startsWith(".")) continue;
+        const absTarget = resolve(dirname(entryPath), imp.spec);
+        let relFromApp = relative(join(projectRoot, "app"), absTarget).replace(/\\/g, "/");
+        if (!relFromApp.startsWith(".")) relFromApp = `./${relFromApp}`;
+        const importLine = imp.isDefault
+          ? `import ${comp} from "${relFromApp}";`
+          : `import { ${comp} } from "${relFromApp}";`;
+        await mkdir(join(projectRoot, "app"), { recursive: true });
+        await writeFile(
+          join(projectRoot, "app", `page.${pageExt}`),
+          `${importLine}\n\nexport default function HomePage() {\n  return <${comp} />;\n}\n`,
+          "utf8",
+        );
+        rootCreated = true;
+        break;
+      }
+      if (rootCreated) break;
+    }
+  }
+
+  // Root redirect fallback: <Redirect from="/" to="/login" />
+  if (!rootCreated) {
+    for (const file of files) {
+      const src = await readFile(file, "utf8");
+      const m = /<(?:Redirect|Navigate)\b[^>]*\bfrom=["']\/["'][^>]*\bto=["']([^"']+)["']/.exec(
+        src,
+      );
+      if (m?.[1]) {
+        await mkdir(join(projectRoot, "app"), { recursive: true });
+        await writeFile(
+          join(projectRoot, "app", `page.${pageExt}`),
+          `import { redirect } from "next/navigation";\n\nexport default function HomePage() {\n  redirect(${JSON.stringify(m[1])});\n}\n`,
+          "utf8",
+        );
+        break;
+      }
+    }
+  }
+}
+
+// Scaffold Next.js middleware stub if auth guards/redirects are detected
+const detectedGuards = [];
+for (const file of files) {
+  const src = await readFile(file, "utf8");
+  if (/\b(?:PrivateRoute|ProtectedRoute|AuthRoute|RequireAuth)\b/.test(src)) {
+    detectedGuards.push(relative(projectRoot, file).replace(/\\/g, "/"));
+  }
+}
+const mwTs = join(projectRoot, "middleware.ts");
+const mwJs = join(projectRoot, "middleware.js");
+if (detectedGuards.length > 0 && !(await exists(mwTs)) && !(await exists(mwJs))) {
+  const mwExt = isTs ? "ts" : "js";
+  const reqType = isTs ? ": NextRequest" : "";
+  const typeImport = isTs ? `import type { NextRequest } from "next/server";\n` : "";
+  await writeFile(
+    join(projectRoot, `middleware.${mwExt}`),
+    `import { NextResponse } from "next/server";\n${typeImport}\n// Auth guards detected in: ${detectedGuards.slice(0, 5).join(", ")}\n// TODO: Wire your session/cookie check to redirect unauthenticated users to /login and authenticated users to /dashboard.\nexport function middleware(_request${reqType}) {\n  return NextResponse.next();\n}\n`,
+    "utf8",
+  );
 }

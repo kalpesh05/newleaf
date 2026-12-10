@@ -1,9 +1,10 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   UpgradePlanSchema,
+  analyzeProjectArchitecture,
   loadPackFromDir,
   loadPacksFromDirs,
   renderPlanHtml,
@@ -183,6 +184,53 @@ describe("safe target selection (adversarial)", () => {
 });
 
 describe("planner", () => {
+  it("analyzes entrypoints, SSR vs CSR routes, auth guards, and client env vars during planning", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-arch-"));
+    try {
+      await mkdir(join(dir, "src", "client"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "hybrid-app",
+          version: "1.0.0",
+          dependencies: { react: "^18.2.0", "react-router-dom": "^6.0.0", express: "^4.18.0" },
+        }),
+      );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify({ name: "hybrid-app", version: "1.0.0", lockfileVersion: 3, packages: {} }),
+      );
+      await writeFile(
+        join(dir, "server.js"),
+        `app.get("/pricing", (req, res) => res.render("pricing"));\n`,
+      );
+      await writeFile(
+        join(dir, "src", "client", "index.js"),
+        `import { Route, Redirect } from "react-router-dom";\nconst key = process.env.FILESTACK_API_KEY;\nexport const routes = () => <><PrivateRoute path="/dashboard" /><Redirect from="/" to="/login" /></>;\n`,
+      );
+
+      const arch = await analyzeProjectArchitecture(dir);
+      expect(arch.entryPoints).toContain("server.js");
+      expect(arch.entryPoints).toContain("src/client/index.js");
+      expect(arch.ssrRoutes).toHaveLength(1);
+      expect(arch.authGuards.length).toBeGreaterThanOrEqual(2);
+      expect(arch.clientEnvVars).toContain("FILESTACK_API_KEY");
+
+      const plan = await runPlan({
+        projectRoot: dir,
+        targets: ["react-to-nextjs"],
+        packDirs: [PACKS_DIR],
+        scanOptions: OFFLINE_MOCKS,
+        writePlan: false,
+        now: FIXED_NOW,
+      });
+      expect(plan.steps[0]?.blockers.join(" ")).toContain("auth guard/redirect");
+      expect(plan.steps[0]?.blockers.join(" ")).toContain("FILESTACK_API_KEY");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("plans react-to-nextjs as 4 ordered phases with dependencies", async () => {
     const plan = await runPlan({
       projectRoot: join(FIXTURES_DIR, "react-17-app"),
