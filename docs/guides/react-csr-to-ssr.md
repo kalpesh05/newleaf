@@ -8,9 +8,9 @@
 ## Run with NewLeaf
 
 ```bash
-npx newleaf scan
-npx newleaf plan --target react-csr-to-ssr
-npx newleaf apply --step s1
+npx @kalpesh05/newleaf scan
+npx @kalpesh05/newleaf plan --target react-csr-to-ssr
+npx @kalpesh05/newleaf apply --step s1
 ```
 
 ## Dependency Updates

@@ -5,8 +5,8 @@ Every framework and runtime rule lives in `packs/<pack-id>/`, never hard-coded i
 ## Scaffold & Test
 
 ```bash
-npx newleaf pack new my-pack-id
-npx newleaf pack test my-pack-id
+npx @kalpesh05/newleaf pack new my-pack-id
+npx @kalpesh05/newleaf pack test my-pack-id
 ```
 
 ## Required Files

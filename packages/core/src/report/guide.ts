@@ -32,13 +32,13 @@ export function renderPackGuideMarkdown(pack: LoadedPack): string {
   lines.push("## Run with NewLeaf");
   lines.push("");
   lines.push("```bash");
-  lines.push("npx newleaf scan");
+  lines.push("npx @kalpesh05/newleaf scan");
   lines.push(
     manifest.kind === "migration"
-      ? `npx newleaf plan --target ${manifest.id}`
-      : `npx newleaf plan ${manifest.subject}@${manifest.to.replace(/\.x$/, "")}`,
+      ? `npx @kalpesh05/newleaf plan --target ${manifest.id}`
+      : `npx @kalpesh05/newleaf plan ${manifest.subject}@${manifest.to.replace(/\.x$/, "")}`,
   );
-  lines.push("npx newleaf apply --step s1");
+  lines.push("npx @kalpesh05/newleaf apply --step s1");
   lines.push("```");
   lines.push("");
 

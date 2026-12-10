@@ -37,8 +37,13 @@ describe("pack authoring and test harness", () => {
     }
   });
 
-  it("passes runPackTest with idempotency on codemod packs (react-17-to-18, express-js-to-ts, react-to-nextjs)", async () => {
-    for (const packId of ["react-17-to-18", "express-js-to-ts", "react-to-nextjs"]) {
+  it("passes runPackTest with idempotency on codemod packs", async () => {
+    for (const packId of [
+      "react-17-to-18",
+      "express-js-to-ts",
+      "react-to-nextjs",
+      "next-14-to-15",
+    ]) {
       const res = await runPackTest(join(PACKS_DIR, packId));
       expect(res.diffs).toEqual([]);
       expect(res.passed).toBe(true);

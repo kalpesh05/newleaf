@@ -1,0 +1,7 @@
+{
+  "name": "next-14-fixture",
+  "version": "1.0.0",
+  "dependencies": {
+    "next": "^15.0.0"
+  }
+}

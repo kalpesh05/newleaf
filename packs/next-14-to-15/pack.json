@@ -21,5 +21,13 @@
     "breakingChanges": "breaking-changes.json",
     "rules": "rules.json"
   },
-  "transforms": []
+  "transforms": [
+    {
+      "id": "async-request-apis",
+      "type": "jscodeshift",
+      "path": "transforms/async-request-apis.mjs",
+      "appliesTo": ["**/*.{js,jsx,ts,tsx}"],
+      "risk": "medium"
+    }
+  ]
 }

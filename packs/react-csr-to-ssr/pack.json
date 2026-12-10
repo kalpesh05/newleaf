@@ -21,5 +21,13 @@
     "rules": "rules.json",
     "notes": "notes.md"
   },
-  "transforms": []
+  "transforms": [
+    {
+      "id": "csr-to-hydrate-root",
+      "type": "jscodeshift",
+      "path": "transforms/add-ssr-guards.mjs",
+      "appliesTo": ["**/*.{js,jsx,ts,tsx}"],
+      "risk": "medium"
+    }
+  ]
 }

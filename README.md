@@ -6,12 +6,20 @@ Safe, verified upgrades and migrations for legacy JavaScript and TypeScript proj
 
 ## Packages
 
-- `packages/core` (`newleaf-core`): Core engine (types, config, logger, command runner, and upcoming scan/plan/apply/verify/repair pipeline).
-- `packages/cli` (`newleaf`): Thin CLI over `newleaf-core`.
-- `packages/mcp` (`newleaf-mcp`): MCP server placeholder (M4).
-- `packages/action` (`newleaf-action`): GitHub Action placeholder (M4).
+- `packages/core` (`newleaf-core`): Core engine (types, config, logger, command runner, and scan/plan/apply/verify/repair pipeline).
+- `packages/cli` (`@kalpesh05/newleaf`): Thin CLI over `newleaf-core`.
+- `packages/mcp` (`newleaf-mcp`): MCP server.
+- `packages/action` (`newleaf-action`): GitHub Action wrapper.
 - `packs/`: Community upgrade & migration packs.
 - `fixtures/`: Sample projects for integration testing.
+
+## Quickstart
+
+```bash
+npx @kalpesh05/newleaf scan
+npx @kalpesh05/newleaf plan node@22
+npx @kalpesh05/newleaf apply --step s1 --dry-run
+```
 
 ## Development
 
