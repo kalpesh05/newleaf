@@ -45,6 +45,12 @@ function transformClientAndEnv(source) {
     '$1typeof $2 !== "undefined" && Object.assign($2,',
   );
 
+  // Guard localStorage/sessionStorage.getItem(...) for SSR safety
+  out = out.replace(
+    /(?<!typeof\s+(?:localStorage|sessionStorage)\s*!==\s*["']undefined["']\s*\?\s*)\b(localStorage|sessionStorage)\.getItem\(([^()\n]+)\)/g,
+    '(typeof $1 !== "undefined" ? $1.getItem($2) : null)',
+  );
+
   const hasUseClient = /^\s*["']use client["'];?/m.test(out);
   if (!hasUseClient && CLIENT_SIGNALS.test(out)) {
     out = `"use client";\n\n${out}`;

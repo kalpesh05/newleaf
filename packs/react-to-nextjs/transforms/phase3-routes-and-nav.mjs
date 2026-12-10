@@ -187,11 +187,20 @@ for (const ssr of discoveredSsrRoutes) {
   );
 }
 
-// Fallback root page if no routes were discovered and App component exists
+// Fallback root page if root app/page.* is still missing and an App entry exists
 const rootPageTsx = join(projectRoot, "app", "page.tsx");
 const rootPageJsx = join(projectRoot, "app", "page.jsx");
-if (discoveredRoutes.length === 0 && !(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
-  for (const appRel of ["src/App.tsx", "src/App.jsx", "src/App.ts", "src/App.js"]) {
+if (!(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
+  for (const appRel of [
+    "src/App.tsx",
+    "src/App.jsx",
+    "src/App.ts",
+    "src/App.js",
+    "src/client/App.tsx",
+    "src/client/App.jsx",
+    "src/client/App.ts",
+    "src/client/App.js",
+  ]) {
     const appPath = join(projectRoot, appRel);
     if (await exists(appPath)) {
       const appSource = await readFile(appPath, "utf8");

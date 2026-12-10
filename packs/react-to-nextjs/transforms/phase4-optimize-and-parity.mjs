@@ -47,6 +47,7 @@ const serverComponentCandidates = [];
 const nextImageOpportunities = [];
 const metadataOpportunities = [];
 const remainingEnvVars = [];
+const clientNonPublicEnvVars = new Set();
 const ssrRoutes = [];
 const csrRoutes = [];
 
@@ -72,6 +73,14 @@ for (const file of files) {
   }
   if (/process\.env\.REACT_APP_|import\.meta\.env\.VITE_/.test(content)) {
     remainingEnvVars.push(rel);
+  }
+  if (/^\s*["']use client["'];?/m.test(content)) {
+    for (const m of content.matchAll(/\bprocess\.env\.([A-Z0-9_]+)\b/g)) {
+      const name = m[1];
+      if (name && name !== "NODE_ENV" && !name.startsWith("NEXT_PUBLIC_")) {
+        clientNonPublicEnvVars.add(name);
+      }
+    }
   }
 
   // Detect Express/EJS SSR routes vs React CSR routes
@@ -127,6 +136,8 @@ const hasBabelRc =
   (await exists(join(projectRoot, ".babelrc"))) ||
   (await exists(join(projectRoot, ".babelrc.json")));
 
+const clientOnlyEnvList = [...clientNonPublicEnvVars].sort();
+
 const report = {
   parityChecks: checks,
   routes: {
@@ -137,6 +148,7 @@ const report = {
     serverComponentCandidates,
     nextImageOpportunities,
     metadataOpportunities,
+    clientNonPublicEnvVars: clientOnlyEnvList,
     ...(hasBabelRc ? { swcMigrationHint: true } : {}),
   },
 };
@@ -160,6 +172,8 @@ const mdLines = [
   ...nextImageOpportunities.slice(0, 15).map((f) => `  - \`${f}\``),
   `- Metadata API candidates (\`react-helmet\`): ${metadataOpportunities.length}`,
   ...metadataOpportunities.slice(0, 15).map((f) => `  - \`${f}\``),
+  `- Client env vars needing \`NEXT_PUBLIC_\` prefix or \`next.config.mjs\` \`env\`: ${clientOnlyEnvList.length}`,
+  ...clientOnlyEnvList.slice(0, 20).map((v) => `  - \`${v}\``),
   ...(hasBabelRc
     ? [
         "- Legacy `.babelrc` detected: remove or migrate custom Babel plugins to `next.config.*` to enable Next.js SWC compiler for faster builds.",
