@@ -305,6 +305,7 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
 
   const baseDir = typeof import.meta.dirname === "string" ? import.meta.dirname : process.cwd();
   const defaultPacksCandidates = [
+    resolve(baseDir, "../packs"),
     resolve(baseDir, "../../../packs"),
     resolve(baseDir, "../../../../packs"),
   ];

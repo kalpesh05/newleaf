@@ -1,4 +1,6 @@
+import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
@@ -140,12 +142,18 @@ export function createNewLeafMcpServer(): McpServer {
   return server;
 }
 
-const isEntrypoint =
-  typeof process !== "undefined" &&
-  Array.isArray(process.argv) &&
-  process.argv[1]?.endsWith("index.js");
+function isMcpEntrypoint(): boolean {
+  if (typeof process === "undefined" || !Array.isArray(process.argv) || !process.argv[1]) {
+    return false;
+  }
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
 
-if (isEntrypoint) {
+if (isMcpEntrypoint()) {
   const server = createNewLeafMcpServer();
   const transport = new StdioServerTransport();
   void server.connect(transport);

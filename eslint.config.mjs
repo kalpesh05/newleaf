@@ -32,6 +32,7 @@ export default tseslint.config(
       "fixtures/**",
       "packs/**/fixtures/**",
       "packs/**/transforms/**",
+      "packages/core/packs/**",
       "eslint.config.mjs",
       "**/tsup.config.ts",
       "**/vitest.config.ts",

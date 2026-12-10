@@ -9,3 +9,4 @@ pnpm-lock.yaml
 fixtures
 packs/**/fixtures
 packs/**/transforms
+packages/core/packs

@@ -3,5 +3,6 @@ dist/
 coverage/
 .newleaf/
 .pnpm-store/
+packages/core/packs/
 .DS_Store
 *.log

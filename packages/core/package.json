@@ -1,6 +1,6 @@
 {
   "name": "newleaf-core",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Core engine for NewLeaf: safe, verified upgrades and migrations for JS/TS projects",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -14,10 +14,11 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "packs"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "tsup && node -e \"require('node:fs').cpSync('../../packs', 'packs', { recursive: true })\"",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

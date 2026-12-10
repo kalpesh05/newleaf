@@ -1,5 +1,7 @@
+import { realpathSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import {
   AnthropicProvider,
@@ -25,7 +27,7 @@ import {
   type LlmProvider,
 } from "newleaf-core";
 
-export const CLI_VERSION = "0.0.2";
+export const CLI_VERSION = "0.0.3";
 
 export function createProgram(): Command {
   const program = new Command();
@@ -398,11 +400,17 @@ export function createProgram(): Command {
   return program;
 }
 
-const isEntrypoint =
-  typeof process !== "undefined" &&
-  Array.isArray(process.argv) &&
-  process.argv[1]?.endsWith("index.js");
+function isCliEntrypoint(): boolean {
+  if (typeof process === "undefined" || !Array.isArray(process.argv) || !process.argv[1]) {
+    return false;
+  }
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
 
-if (isEntrypoint) {
+if (isCliEntrypoint()) {
   void createProgram().parseAsync();
 }
