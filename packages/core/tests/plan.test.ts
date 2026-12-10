@@ -249,6 +249,8 @@ describe("planner", () => {
       now: FIXED_NOW,
     });
 
+    expect(plan.steps.map((s) => s.id)).toEqual(["s1", "s2"]);
+    expect(plan.steps[1]?.dependsOn).toEqual(["s1"]);
     expect(plan.steps[0]?.packId).toBe("generic-patch-minor");
     expect(plan.steps[0]?.dependencyChanges).toEqual([{ name: "express", to: "^4.21.1" }]);
     expect(plan.steps[1]?.packId).toBe("generic-major");

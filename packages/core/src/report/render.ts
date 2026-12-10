@@ -8,7 +8,11 @@ const SEVERITY_ORDER: Record<Severity, number> = {
   info: 4,
 };
 
-export function renderScanTerminal(result: ScanResult): string {
+export function renderScanTerminal(
+  result: ScanResult,
+  options: { verbose?: boolean } = {},
+): string {
+  const verbose = options.verbose ?? false;
   const lines: string[] = [];
   const nodeLabel =
     result.project.nodeVersionSources.length > 0
@@ -30,8 +34,18 @@ export function renderScanTerminal(result: ScanResult): string {
     const sorted = [...result.findings].sort(
       (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity],
     );
+    let hiddenInfoCount = 0;
     for (const f of sorted) {
+      if (!verbose && f.severity === "info") {
+        hiddenInfoCount += 1;
+        continue;
+      }
       lines.push(`  ${f.severity.toUpperCase().padEnd(8)} ${f.subject.padEnd(24)} ${f.message}`);
+    }
+    if (hiddenInfoCount > 0) {
+      lines.push(
+        `  INFO     (+${String(hiddenInfoCount)} supply-chain/info notices hidden; pass --verbose or see .newleaf/reports/scan.md)`,
+      );
     }
   }
 

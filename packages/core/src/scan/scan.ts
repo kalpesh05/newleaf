@@ -17,11 +17,13 @@ export interface RunScanOptions {
   registryClient?: RegistryClient;
   osvClient?: OsvClient;
   eolClient?: EndOfLifeClient;
+  onProgress?: (message: string) => void;
   now?: Date;
 }
 
 export async function runScan(options: RunScanOptions): Promise<ScanResult> {
   const now = options.now ?? new Date();
+  const progress = options.onProgress;
   const config = options.config ?? (await loadConfig(options.projectRoot));
   const cache = new DiskCache(options.projectRoot);
   const offline = options.offline ?? false;
@@ -30,8 +32,13 @@ export async function runScan(options: RunScanOptions): Promise<ScanResult> {
   const osvClient = options.osvClient ?? new HttpOsvClient({ cache, offline });
   const eolClient = options.eolClient ?? new HttpEndOfLifeClient({ cache, offline });
 
+  progress?.("Detecting project and lockfile...");
   const { context, packageJson, stacks } = await detectProject(options.projectRoot);
   const baseDeps = await parseLockfile(context.root, context.packageManager, packageJson);
+
+  progress?.(`Scanning ${String(baseDeps.length)} packages (OSV, EOL, npm registry)...`);
+  let completedMeta = 0;
+  const totalDeps = baseDeps.length;
 
   const [nodeCycles, vulnsByPkg, enrichedDeps] = await Promise.all([
     eolClient.getNodeCycles(),
@@ -39,6 +46,10 @@ export async function runScan(options: RunScanOptions): Promise<ScanResult> {
     Promise.all(
       baseDeps.map(async (dep): Promise<DependencyInfo> => {
         const meta = await registryClient.getPackageSummary(dep.name, dep.current);
+        completedMeta += 1;
+        if (completedMeta % 50 === 0 || completedMeta === totalDeps) {
+          progress?.(`Fetched npm metadata (${String(completedMeta)}/${String(totalDeps)})...`);
+        }
         if (!meta) return dep;
         return {
           ...dep,

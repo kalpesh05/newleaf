@@ -27,7 +27,7 @@ import {
   type LlmProvider,
 } from "newleaf-core";
 
-export const CLI_VERSION = "0.0.4";
+export const CLI_VERSION = "0.0.5";
 
 export function createProgram(): Command {
   const program = new Command();
@@ -56,11 +56,18 @@ export function createProgram(): Command {
         const projectRoot = resolve(opts.dir);
         const outputFormat = globals.json ? "json" : opts.format;
 
+        const onProgress = globals.json
+          ? undefined
+          : (msg: string) => {
+              process.stderr.write(`[newleaf] ${msg}\n`);
+            };
+
         try {
           logger.debug(`Scanning project at ${projectRoot}`);
           const result = await runScan({
             projectRoot,
             offline: opts.offline,
+            ...(onProgress !== undefined ? { onProgress } : {}),
           });
 
           if (opts.badge) {
@@ -73,7 +80,11 @@ export function createProgram(): Command {
           } else if (outputFormat === "md") {
             process.stdout.write(renderScanMarkdown(result));
           } else {
-            process.stdout.write(renderScanTerminal(result));
+            const autoReportPath = join(projectRoot, ".newleaf", "reports", "scan.md");
+            await mkdir(join(projectRoot, ".newleaf", "reports"), { recursive: true });
+            await writeFile(autoReportPath, renderScanMarkdown(result), "utf8");
+            process.stdout.write(renderScanTerminal(result, { verbose: Boolean(globals.verbose) }));
+            process.stderr.write(`[newleaf] Full report saved to ${autoReportPath}\n`);
           }
 
           const hasCriticalOrHigh = result.findings.some(
@@ -117,9 +128,19 @@ export function createProgram(): Command {
         const globals = cmd.optsWithGlobals<{ json?: boolean; verbose?: boolean }>();
         const projectRoot = resolve(opts.dir);
 
+        const onProgress = globals.json
+          ? undefined
+          : (msg: string) => {
+              process.stderr.write(`[newleaf] ${msg}\n`);
+            };
+
         try {
           if (opts.suggest) {
-            const scan = await runScan({ projectRoot, offline: opts.offline });
+            const scan = await runScan({
+              projectRoot,
+              offline: opts.offline,
+              ...(onProgress !== undefined ? { onProgress } : {}),
+            });
             if (globals.json) {
               process.stdout.write(`${JSON.stringify(scan.suggestedPaths, null, 2)}\n`);
             } else {
@@ -135,7 +156,10 @@ export function createProgram(): Command {
             projectRoot,
             targets: allTargets,
             all: opts.all,
-            scanOptions: { offline: opts.offline },
+            scanOptions: {
+              offline: opts.offline,
+              ...(onProgress !== undefined ? { onProgress } : {}),
+            },
             writePlan: opts.write,
           });
 

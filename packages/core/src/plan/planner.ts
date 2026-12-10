@@ -242,10 +242,8 @@ function buildAllPackageSteps(
     if (semver.major(selectedCoerced) === semver.major(cur)) {
       patchMinorChanges.push({ name: dep.name, to: `^${decision.selectedVersion}` });
     } else {
-      const stepNum = startIndex + steps.length + (patchMinorChanges.length > 0 ? 1 : 0);
-      const prevStep = steps[steps.length - 1];
       steps.push({
-        id: `s${String(stepNum)}`,
+        id: "pending",
         title: `Upgrade ${dep.name} ${dep.current} -> ${decision.selectedVersion}`,
         packId: "generic-major",
         from: dep.current,
@@ -255,14 +253,15 @@ function buildAllPackageSteps(
         risk: "medium",
         targetRationale: decision.rationale,
         blockers: [],
-        dependsOn: prevStep ? [prevStep.id] : [],
+        dependsOn: [],
       });
     }
   }
 
+  const ordered: UpgradeStep[] = [];
   if (patchMinorChanges.length > 0) {
-    const batchStep: UpgradeStep = {
-      id: `s${String(startIndex)}`,
+    ordered.push({
+      id: "pending",
       title: `Batch safe patch/minor updates (${String(patchMinorChanges.length)} packages)`,
       packId: "generic-patch-minor",
       from: "current",
@@ -273,11 +272,19 @@ function buildAllPackageSteps(
       targetRationale: `Batched ${String(patchMinorChanges.length)} same-major updates passing ${String(policy.minReleaseAgeDays)}-day cooldown and known-bad checks.`,
       blockers: patchMinorBlockers,
       dependsOn: [],
-    };
-    return { steps: [batchStep, ...steps], warnings };
+    });
+  }
+  ordered.push(...steps);
+
+  for (let i = 0; i < ordered.length; i += 1) {
+    const step = ordered[i];
+    if (!step) continue;
+    step.id = `s${String(startIndex + i)}`;
+    const prev = ordered[i - 1];
+    step.dependsOn = prev ? [prev.id] : [];
   }
 
-  return { steps, warnings };
+  return { steps: ordered, warnings };
 }
 
 export interface RunPlanOptions {
