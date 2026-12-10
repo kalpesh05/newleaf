@@ -1,5 +1,5 @@
 {
-  "name": "newleaf",
+  "name": "@kalpesh05/newleaf",
   "version": "0.0.1",
   "description": "Safe, verified upgrades and migrations for legacy JavaScript and TypeScript projects",
   "type": "module",
