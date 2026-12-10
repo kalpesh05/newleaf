@@ -40,12 +40,18 @@ describe("pack loader and validation", () => {
         "node-16-to-18",
         "node-18-to-20",
         "node-20-to-22",
+        "node-22-to-24",
+        "react-16-to-17",
         "react-17-to-18",
         "react-18-to-19",
+        "nestjs-8-to-9",
         "nestjs-9-to-10",
         "nestjs-10-to-11",
         "next-13-to-14",
         "next-14-to-15",
+        "next-15-to-16",
+        "express-4-to-5",
+        "cra-to-vite",
       ]),
     );
   });
@@ -177,6 +183,23 @@ describe("safe target selection (adversarial)", () => {
 });
 
 describe("planner", () => {
+  it("plans Node 14 -> 24 in five ordered steps", async () => {
+    const plan = await runPlan({
+      projectRoot: join(FIXTURES_DIR, "express-old-node"),
+      targets: ["node@24"],
+      packDirs: [PACKS_DIR],
+      scanOptions: OFFLINE_MOCKS,
+      now: FIXED_NOW,
+    });
+    expect(plan.steps.map((s) => s.packId)).toEqual([
+      "node-14-to-16",
+      "node-16-to-18",
+      "node-18-to-20",
+      "node-20-to-22",
+      "node-22-to-24",
+    ]);
+  });
+
   it("plans Node 14 -> 20 in three ordered steps with blockers and valid schema", async () => {
     const plan = await runPlan({
       projectRoot: join(FIXTURES_DIR, "express-old-node"),

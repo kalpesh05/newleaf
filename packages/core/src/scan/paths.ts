@@ -34,8 +34,8 @@ export function discoverPaths(
       id: "upgrade-node-lts",
       title: "Upgrade Node.js Runtime to Active LTS",
       kind: "version-upgrade",
-      target: "node@22",
-      command: "newleaf plan node@22",
+      target: "node@24",
+      command: "newleaf plan node@24",
       reason: hasEolNode
         ? "Detected an end-of-life Node.js version."
         : "Keep Node.js runtime aligned with active LTS releases.",
@@ -97,6 +97,18 @@ export function discoverPaths(
   }
 
   if (stackIds.has("react") && !stackIds.has("nextjs")) {
+    if (stackIds.has("cra")) {
+      paths.push({
+        id: "migrate-cra-vite",
+        title: "Migrate Create React App to Vite",
+        kind: "migration",
+        target: "cra-to-vite",
+        command: "newleaf plan --target cra-to-vite",
+        reason:
+          "Detected Create React App (react-scripts), which is sunset; migrate to Vite for active maintenance and fast builds.",
+        priority: "high",
+      });
+    }
     paths.push({
       id: "upgrade-react",
       title: "Upgrade React & Companion Libraries",
@@ -131,8 +143,8 @@ export function discoverPaths(
       id: "upgrade-nextjs",
       title: "Upgrade Next.js & React Companions",
       kind: "version-upgrade",
-      target: "next@15",
-      command: "newleaf plan next@15",
+      target: "next@16",
+      command: "newleaf plan next@16",
       reason:
         "Detected Next.js; step-by-step major upgrade path with codemod integration is available.",
       priority: "medium",

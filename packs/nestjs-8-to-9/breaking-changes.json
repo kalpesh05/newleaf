@@ -1,0 +1,15 @@
+[
+  {
+    "id": "nestjs9-node16-and-fastify",
+    "title": "Requires Node 16+ and Fastify v4 / Redis v4 updates",
+    "severity": "medium",
+    "category": "runtime",
+    "description": "NestJS 9 drops Node 12/14 support and updates underlying Fastify and microservice transport adapters.",
+    "detect": ["@nestjs/platform-fastify"],
+    "autoFix": null,
+    "manualSteps": [
+      "Ensure Node >= 16 and update @nestjs/platform-fastify / microservice client drivers if used."
+    ],
+    "sources": ["https://docs.nestjs.com/migration-guide"]
+  }
+]

@@ -43,6 +43,7 @@ describe("pack authoring and test harness", () => {
       "express-js-to-ts",
       "react-to-nextjs",
       "next-14-to-15",
+      "cra-to-vite",
     ]) {
       const res = await runPackTest(join(PACKS_DIR, packId));
       expect(res.diffs).toEqual([]);

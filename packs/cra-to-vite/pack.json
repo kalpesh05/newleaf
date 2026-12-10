@@ -1,0 +1,37 @@
+{
+  "apiVersion": 1,
+  "id": "cra-to-vite",
+  "title": "Create React App to Vite",
+  "kind": "migration",
+  "subject": "react-scripts",
+  "from": ">=1.0.0 <6.0.0",
+  "to": "vite-6",
+  "status": "draft",
+  "confidence": "medium",
+  "lastVerified": "2026-12-10",
+  "maintainers": ["newleaf-team"],
+  "sources": [
+    {
+      "title": "Sunsetting Create React App",
+      "url": "https://react.dev/blog/2025/02/14/sunsetting-create-react-app"
+    },
+    {
+      "title": "Vite Getting Started",
+      "url": "https://vite.dev/guide/"
+    }
+  ],
+  "files": {
+    "breakingChanges": "breaking-changes.json",
+    "rules": "rules.json",
+    "notes": "notes.md"
+  },
+  "transforms": [
+    {
+      "id": "cra-to-vite",
+      "type": "jscodeshift",
+      "path": "transforms/cra-to-vite.mjs",
+      "appliesTo": ["**/*.{js,jsx,ts,tsx}"],
+      "risk": "medium"
+    }
+  ]
+}

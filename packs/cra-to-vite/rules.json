@@ -1,0 +1,27 @@
+{
+  "dependencyMoves": [],
+  "companions": [
+    {
+      "name": "vite",
+      "to": "^6.0.0",
+      "reason": "Vite build tool and dev server."
+    },
+    {
+      "name": "@vitejs/plugin-react",
+      "to": "^4.3.0",
+      "reason": "Official React plugin for Vite."
+    }
+  ],
+  "incompatible": [],
+  "replacements": [
+    {
+      "name": "react-scripts",
+      "suggest": ["vite", "@vitejs/plugin-react"],
+      "reason": "Create React App (react-scripts) is deprecated and replaced by Vite."
+    }
+  ],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "typecheck", "test"]
+  }
+}

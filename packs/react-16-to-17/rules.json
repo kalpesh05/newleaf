@@ -1,0 +1,28 @@
+{
+  "dependencyMoves": [],
+  "companions": [
+    {
+      "name": "react-dom",
+      "to": "^17.0.2",
+      "reason": "react-dom must match react 17."
+    },
+    {
+      "name": "@types/react",
+      "to": "^17.0.0",
+      "onlyIf": "typescript",
+      "reason": "Align React TypeScript types with React 17."
+    },
+    {
+      "name": "@types/react-dom",
+      "to": "^17.0.0",
+      "onlyIf": "typescript",
+      "reason": "Align ReactDOM TypeScript types with React 17."
+    }
+  ],
+  "incompatible": [],
+  "replacements": [],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "test"]
+  }
+}

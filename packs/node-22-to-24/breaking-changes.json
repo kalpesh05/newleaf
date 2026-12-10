@@ -1,0 +1,16 @@
+[
+  {
+    "id": "node24-v8-and-urlpattern",
+    "title": "V8 13.6, npm 11, and global URLPattern",
+    "severity": "medium",
+    "category": "runtime",
+    "description": "Node 24 updates V8 to 13.6, ships npm 11, exposes URLPattern globally, and drops legacy 32-bit/MSVC build targets and deprecated runtime APIs.",
+    "detect": ["native-module-present"],
+    "autoFix": null,
+    "manualSteps": [
+      "Rebuild native addons under Node 24 and verify package-lock.json compatibility with npm 11.",
+      "Review any deprecated runtime APIs or custom URLPattern polyfills."
+    ],
+    "sources": ["https://nodejs.org/en/blog/release/v24.0.0"]
+  }
+]

@@ -1,0 +1,28 @@
+[
+  {
+    "id": "express5-path-matching",
+    "title": "Path route matching syntax changes (path-to-regexp v8)",
+    "severity": "high",
+    "category": "behaviour-change",
+    "description": "Express 5 updates path-to-regexp: wildcard '*' must be named (e.g. '/*splat'), optional '?' syntax is replaced by braces, and sub-expression regexes in route strings are removed.",
+    "detect": ["app.get('*'", "app.use('*'"],
+    "autoFix": null,
+    "manualSteps": [
+      "Replace bare '*' wildcards in routes with named parameters like '/*splat' or '{/*splat}'."
+    ],
+    "sources": ["https://expressjs.com/en/guide/migrating-5.html"]
+  },
+  {
+    "id": "express5-removed-methods",
+    "title": "Removed legacy res/req methods and async error forwarding",
+    "severity": "medium",
+    "category": "api-removal",
+    "description": "Express 5 removes app.del(), res.sendfile(), req.param(), and status/body argument swaps; rejected promises in async route handlers are now automatically forwarded to error middleware.",
+    "detect": ["app.del(", "req.param("],
+    "autoFix": null,
+    "manualSteps": [
+      "Replace app.del() with app.delete(), res.sendfile() with res.sendFile(), and req.param() with req.params/req.body/req.query."
+    ],
+    "sources": ["https://expressjs.com/en/guide/migrating-5.html"]
+  }
+]

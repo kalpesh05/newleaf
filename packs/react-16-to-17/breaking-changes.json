@@ -1,0 +1,26 @@
+[
+  {
+    "id": "react17-event-delegation",
+    "title": "Event delegation attaches to root container instead of document",
+    "severity": "medium",
+    "category": "runtime",
+    "description": "React 17 attaches event handlers to the root DOM container where React is rendered rather than document, which can affect stopPropagation() with native document listeners.",
+    "detect": ["document.addEventListener"],
+    "autoFix": null,
+    "manualSteps": [
+      "Audit any manual document.addEventListener calls that expect React synthetic events to bubble to document."
+    ],
+    "sources": ["https://legacy.reactjs.org/blog/2020/10/20/react-v17.html"]
+  },
+  {
+    "id": "react17-no-event-pooling",
+    "title": "SyntheticEvent pooling removed and useEffect cleanup runs asynchronously",
+    "severity": "low",
+    "category": "runtime",
+    "description": "e.persist() is now a no-op and useEffect cleanup functions run asynchronously after the screen is painted.",
+    "detect": ["useEffect"],
+    "autoFix": null,
+    "manualSteps": ["Verify effect cleanups do not rely on synchronous execution during unmount."],
+    "sources": ["https://legacy.reactjs.org/blog/2020/10/20/react-v17.html"]
+  }
+]

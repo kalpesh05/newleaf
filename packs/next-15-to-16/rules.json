@@ -1,0 +1,26 @@
+{
+  "dependencyMoves": [],
+  "companions": [
+    {
+      "name": "react",
+      "to": "^19.0.0",
+      "reason": "Next.js 16 requires React 19."
+    },
+    {
+      "name": "react-dom",
+      "to": "^19.0.0",
+      "reason": "Next.js 16 requires ReactDOM 19."
+    },
+    {
+      "name": "eslint-config-next",
+      "to": "^16.0.0",
+      "reason": "Keep Next.js ESLint rules aligned with Next.js 16."
+    }
+  ],
+  "incompatible": [],
+  "replacements": [],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["typecheck", "lint", "build", "test"]
+  }
+}

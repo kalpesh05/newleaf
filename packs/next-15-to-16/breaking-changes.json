@@ -1,0 +1,28 @@
+[
+  {
+    "id": "next16-turbopack-default",
+    "title": "Turbopack is the default bundler for dev and build",
+    "severity": "medium",
+    "category": "tooling",
+    "description": "Next.js 16 uses Turbopack by default. Custom webpack configs in next.config.* require --webpack or migrating to turbopack options.",
+    "detect": ["webpack("],
+    "autoFix": null,
+    "manualSteps": [
+      "Review custom webpack configuration in next.config.* and migrate to Turbopack rules or pass --webpack."
+    ],
+    "sources": ["https://nextjs.org/docs/app/guides/upgrading/version-16"]
+  },
+  {
+    "id": "next16-async-request-apis-enforced",
+    "title": "Synchronous access to cookies(), headers(), params, and searchParams removed",
+    "severity": "high",
+    "category": "api-removal",
+    "description": "Next.js 16 removes the temporary synchronous compatibility layer for dynamic request APIs; all calls must be awaited.",
+    "detect": ["cookies()", "headers()"],
+    "autoFix": null,
+    "manualSteps": [
+      "Ensure every call to cookies(), headers(), draftMode(), params, and searchParams is awaited."
+    ],
+    "sources": ["https://nextjs.org/docs/app/guides/upgrading/version-16"]
+  }
+]

@@ -1,0 +1,17 @@
+{
+  "dependencyMoves": [],
+  "companions": [
+    {
+      "name": "@types/node",
+      "to": "^24.0.0",
+      "onlyIf": "typescript",
+      "reason": "Keep Node type definitions aligned with Node 24."
+    }
+  ],
+  "incompatible": [],
+  "replacements": [],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "test"]
+  }
+}

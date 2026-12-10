@@ -1,0 +1,21 @@
+{
+  "dependencyMoves": [],
+  "companions": [
+    {
+      "name": "@nestjs/common",
+      "to": "^9.0.0",
+      "reason": "Keep NestJS core packages aligned on v9."
+    },
+    {
+      "name": "@nestjs/platform-express",
+      "to": "^9.0.0",
+      "reason": "Keep NestJS HTTP adapter aligned on v9."
+    }
+  ],
+  "incompatible": [],
+  "replacements": [],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "test"]
+  }
+}

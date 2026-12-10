@@ -1,0 +1,28 @@
+[
+  {
+    "id": "cra-env-prefix",
+    "title": "REACT_APP_* environment variables must use VITE_* and import.meta.env",
+    "severity": "high",
+    "category": "config",
+    "description": "Vite exposes environment variables on import.meta.env with the VITE_ prefix instead of process.env.REACT_APP_*.",
+    "detect": ["REACT_APP_"],
+    "autoFix": "cra-to-vite",
+    "manualSteps": [
+      "Rename REACT_APP_* variables in .env files to VITE_* and update TypeScript env.d.ts if needed."
+    ],
+    "sources": ["https://vite.dev/guide/env-and-mode"]
+  },
+  {
+    "id": "cra-index-html-root",
+    "title": "index.html moves from public/ to project root with module entry script",
+    "severity": "high",
+    "category": "tooling",
+    "description": "Vite serves index.html from the project root and loads the entry file via <script type=\"module\"> instead of HtmlWebpackPlugin.",
+    "detect": ["%PUBLIC_URL%"],
+    "autoFix": "cra-to-vite",
+    "manualSteps": [
+      "Verify index.html at project root references your entry file and remove public/index.html once tested."
+    ],
+    "sources": ["https://vite.dev/guide/"]
+  }
+]

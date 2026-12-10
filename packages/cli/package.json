@@ -1,6 +1,6 @@
 {
   "name": "@kalpesh05/newleaf",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "description": "Safe, verified upgrades and migrations for legacy JavaScript and TypeScript projects",
   "type": "module",
   "bin": {
