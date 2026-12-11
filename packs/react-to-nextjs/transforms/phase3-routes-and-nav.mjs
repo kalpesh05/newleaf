@@ -96,10 +96,15 @@ function routePathToAppDir(routePath, dynamicSlugByParent) {
     }
     if (isDynamic && dynamicSlugByParent) {
       const parentKey = outSegs.join("/");
+      const isCatchAll = mapped.startsWith("[...") || mapped.startsWith("[[...");
       const existing = dynamicSlugByParent.get(parentKey);
       if (existing) {
+        if (isCatchAll) {
+          // Cannot have both [id] and [...slug] as siblings under the same parent in Next.js
+          return null;
+        }
         mapped = existing;
-      } else {
+      } else if (!isCatchAll) {
         dynamicSlugByParent.set(parentKey, mapped);
       }
     }
@@ -181,9 +186,15 @@ for (const file of files) {
 }
 
 const dynamicSlugByParent = new Map();
+const sortedRoutes = [...discoveredRoutes].sort((a, b) => {
+  const aWild = a.routePath.includes("*") || a.routePath.includes("?") ? 1 : 0;
+  const bWild = b.routePath.includes("*") || b.routePath.includes("?") ? 1 : 0;
+  return aWild - bWild;
+});
 
-for (const route of discoveredRoutes) {
+for (const route of sortedRoutes) {
   const subDir = routePathToAppDir(route.routePath, dynamicSlugByParent);
+  if (subDir === null) continue;
   const targetDir = subDir ? join(projectRoot, "app", subDir) : join(projectRoot, "app");
   const targetFile = join(targetDir, `page.${pageExt}`);
   if ((await exists(join(targetDir, "page.tsx"))) || (await exists(join(targetDir, "page.jsx")))) {
@@ -212,6 +223,7 @@ for (const route of discoveredRoutes) {
 // Scaffold Server Component stubs for Express/EJS SSR routes not already covered by CSR pages
 for (const ssr of discoveredSsrRoutes) {
   const subDir = routePathToAppDir(ssr.routePath, dynamicSlugByParent);
+  if (subDir === null) continue;
   const targetDir = subDir ? join(projectRoot, "app", subDir) : join(projectRoot, "app");
   if ((await exists(join(targetDir, "page.tsx"))) || (await exists(join(targetDir, "page.jsx")))) {
     continue;
