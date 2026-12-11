@@ -114,6 +114,10 @@ const cssCandidates = [
   "src/App.css",
   "src/styles/globals.css",
   "src/globals.css",
+  "src/main.scss",
+  "src/index.scss",
+  "src/App.scss",
+  "src/styles/globals.scss",
 ];
 const detectedCss = [];
 for (const rel of cssCandidates) {

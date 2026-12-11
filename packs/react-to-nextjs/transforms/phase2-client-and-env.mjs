@@ -72,6 +72,12 @@ function transformClientAndEnv(source) {
     '(typeof window !== "undefined" ? window.location.$1 : "")',
   );
 
+  // Guard window.location.replace/assign/reload(...) calls for SSR safety
+  out = out.replace(
+    /^([ \t]*)window\.location\.(replace|assign|reload)\(/gm,
+    '$1typeof window !== "undefined" && window.location.$2(',
+  );
+
   // react-joyride v3 uses named { Joyride } export instead of default export
   out = out.replace(
     /import\s+([A-Za-z0-9_]+)\s*,\s*\{([^}]+)\}\s+from\s+["']react-joyride["'];?/g,

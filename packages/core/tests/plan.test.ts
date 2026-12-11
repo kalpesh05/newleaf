@@ -191,7 +191,7 @@ describe("planner", () => {
       await mkdir(join(dir, "src"), { recursive: true });
       await writeFile(
         join(dir, "src", "TopBar.jsx"),
-        `export function TopBar() {\n  const v = window.localStorage.getItem("appVersion");\n  const u = localStorage.getItem("user");\n  const p = window.location.pathname;\n  return v || u || p;\n}\n`,
+        `export function TopBar() {\n  const v = window.localStorage.getItem("appVersion");\n  const u = localStorage.getItem("user");\n  const p = window.location.pathname;\n  window.location.replace("/404");\n  return v || u || p;\n}\n`,
       );
       const res = await runCommand(
         process.execPath,
@@ -205,6 +205,7 @@ describe("planner", () => {
         '(typeof localStorage !== "undefined" ? localStorage.getItem("appVersion") : null)',
       );
       expect(out).toContain('(typeof window !== "undefined" ? window.location.pathname : "")');
+      expect(out).toContain('typeof window !== "undefined" && window.location.replace("/404")');
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -251,7 +252,8 @@ describe("planner", () => {
       await expect(
         access(join(dir, "app", "admin", "[id]", "users", "page.jsx")),
       ).resolves.toBeUndefined();
-      await expect(access(join(dir, "app", "page.jsx"))).resolves.toBeUndefined();
+      const homePage = await readFile(join(dir, "app", "page.jsx"), "utf8");
+      expect(homePage).toContain("<BrowserRouter>");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

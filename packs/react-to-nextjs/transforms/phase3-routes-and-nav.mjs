@@ -322,12 +322,23 @@ if (!(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
       }
       if (!rootCreated && /export\s+default\s+/.test(entrySrc)) {
         const importPath = `../${entryRel.replace(/\.(tsx|jsx|ts|js)$/, "")}`;
+        const usesRouterWithoutProvider =
+          /from\s+["']react-router-dom["']/.test(entrySrc) &&
+          !/<(?:BrowserRouter|HashRouter|MemoryRouter)\b/.test(entrySrc);
         await mkdir(join(projectRoot, "app"), { recursive: true });
-        await writeFile(
-          join(projectRoot, "app", `page.${pageExt}`),
-          `import RootEntry from "${importPath}";\n\nexport default function HomePage() {\n  return <RootEntry />;\n}\n`,
-          "utf8",
-        );
+        if (usesRouterWithoutProvider) {
+          await writeFile(
+            join(projectRoot, "app", `page.${pageExt}`),
+            `"use client";\n\nimport { useEffect, useState } from "react";\nimport { BrowserRouter } from "react-router-dom";\nimport RootEntry from "${importPath}";\n\nexport default function HomePage() {\n  const [mounted, setMounted] = useState(false);\n  useEffect(() => {\n    setMounted(true);\n  }, []);\n  if (!mounted) return null;\n  return (\n    <BrowserRouter>\n      <RootEntry />\n    </BrowserRouter>\n  );\n}\n`,
+            "utf8",
+          );
+        } else {
+          await writeFile(
+            join(projectRoot, "app", `page.${pageExt}`),
+            `import RootEntry from "${importPath}";\n\nexport default function HomePage() {\n  return <RootEntry />;\n}\n`,
+            "utf8",
+          );
+        }
         rootCreated = true;
       }
       if (rootCreated) break;
