@@ -19,6 +19,10 @@ npx @kalpesh05/newleaf apply --step s1
 - `react-dom` -> `^19.0.0`
 - Companion `@types/react` (^19.0.0): React 19 requires updated TypeScript definitions.
 
+## Known Blockers & Replacements
+
+- **Incompatible:** `react-joyride` — react-joyride <3 uses removed ReactDOM.unmountComponentAtNode and unstable_renderSubtreeIntoContainer. (Suggest: react-joyride@^3.2.0)
+
 ## Breaking Changes
 
 ### Removed ReactDOM.render, propTypes, and string refs (HIGH)

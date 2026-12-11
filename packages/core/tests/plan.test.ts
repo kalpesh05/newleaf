@@ -223,7 +223,7 @@ describe("planner", () => {
       );
       await writeFile(
         join(dir, "src", "client", "client.js"),
-        `import { lazy } from "react";\nimport { Routes, Route } from "react-router-dom";\nconst Login = lazy(() => import("./pages/Login"));\nconst Embed = lazy(() => import("./pages/Embed"));\nexport default function ClientApp() {\n  return (\n    <Routes>\n      <Route\n        path="/login"\n        element={<Login />}\n      />\n      <Route path="/embed/:stackId/:tableId?" element={<Embed />} />\n    </Routes>\n  );\n}\n`,
+        `import { lazy } from "react";\nimport { Routes, Route } from "react-router-dom";\nconst Login = lazy(() => import("./pages/Login"));\nconst Embed = lazy(() => import("./pages/Embed"));\nexport default function ClientApp() {\n  return (\n    <Routes>\n      <Route\n        path="/login"\n        element={<Login />}\n      />\n      <Route path="/embed/:stackId/:tableId?" element={<Embed />} />\n      <Route path="/interfaces/:interfaceId" element={<Login />} />\n      <Route path="/interfaces/:interfacePageId/edit" element={<Embed />} />\n      <Route path="/thank-you-limited-offer-:plan" element={<Login />} />\n    </Routes>\n  );\n}\n`,
       );
 
       const res = await runCommand(
@@ -236,6 +236,15 @@ describe("planner", () => {
       await expect(access(join(dir, "app", "login", "page.jsx"))).resolves.toBeUndefined();
       await expect(
         access(join(dir, "app", "embed", "[stackId]", "[[...tableId]]", "page.jsx")),
+      ).resolves.toBeUndefined();
+      await expect(
+        access(join(dir, "app", "interfaces", "[interfaceId]", "page.jsx")),
+      ).resolves.toBeUndefined();
+      await expect(
+        access(join(dir, "app", "interfaces", "[interfaceId]", "edit", "page.jsx")),
+      ).resolves.toBeUndefined();
+      await expect(
+        access(join(dir, "app", "thank-you-limited-offer-[plan]", "page.jsx")),
       ).resolves.toBeUndefined();
       await expect(access(join(dir, "app", "page.jsx"))).resolves.toBeUndefined();
     } finally {

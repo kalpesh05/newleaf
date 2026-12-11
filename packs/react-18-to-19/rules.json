@@ -11,7 +11,13 @@
       "reason": "React 19 requires updated TypeScript definitions."
     }
   ],
-  "incompatible": [],
+  "incompatible": [
+    {
+      "name": "react-joyride",
+      "suggest": ["react-joyride@^3.2.0"],
+      "reason": "react-joyride <3 uses removed ReactDOM.unmountComponentAtNode and unstable_renderSubtreeIntoContainer."
+    }
+  ],
   "replacements": [],
   "knownBadVersions": [],
   "verifyHints": {

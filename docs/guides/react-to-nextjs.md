@@ -15,6 +15,7 @@ npx @kalpesh05/newleaf apply --step s1
 
 ## Dependency Updates
 
+- `react-joyride` -> `^3.2.0`
 - Companion `next` (^15.0.0): Next.js framework package.
 
 ## Known Blockers & Replacements

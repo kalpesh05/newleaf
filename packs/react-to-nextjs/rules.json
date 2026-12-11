@@ -1,5 +1,5 @@
 {
-  "dependencyMoves": [],
+  "dependencyMoves": [{ "name": "react-joyride", "to": "^3.2.0" }],
   "companions": [{ "name": "next", "to": "^15.0.0", "reason": "Next.js framework package." }],
   "incompatible": [],
   "replacements": [

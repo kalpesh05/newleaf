@@ -33,7 +33,7 @@ import {
   type LlmProvider,
 } from "newleaf-core";
 
-export const CLI_VERSION = "0.0.17";
+export const CLI_VERSION = "0.0.18";
 
 export function createProgram(): Command {
   const program = new Command();

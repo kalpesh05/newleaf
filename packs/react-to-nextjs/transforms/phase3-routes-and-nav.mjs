@@ -72,18 +72,36 @@ function parseImports(source) {
   return imports;
 }
 
-function routePathToAppDir(routePath) {
+function routePathToAppDir(routePath, dynamicSlugByParent) {
   const cleaned = routePath.trim().replace(/^\/+|\/+$/g, "");
   if (!cleaned) return "";
-  return cleaned
-    .split("/")
-    .map((seg) => {
-      if (seg === "*") return "[...slug]";
-      if (seg.startsWith(":") && seg.endsWith("?")) return `[[...${seg.slice(1, -1)}]]`;
-      if (seg.startsWith(":")) return `[${seg.slice(1)}]`;
-      return seg;
-    })
-    .join("/");
+  const outSegs = [];
+  for (const rawSeg of cleaned.split("/")) {
+    const seg = rawSeg.trim();
+    if (!seg) continue;
+    let mapped;
+    const isDynamic = seg === "*" || seg.startsWith(":");
+    if (seg === "*") {
+      mapped = "[...slug]";
+    } else if (seg.startsWith(":") && seg.endsWith("?")) {
+      mapped = `[[...${seg.slice(1, -1)}]]`;
+    } else if (seg.startsWith(":")) {
+      mapped = `[${seg.slice(1)}]`;
+    } else {
+      mapped = seg.replace(/:([A-Za-z0-9_]+)\??/g, "[$1]");
+    }
+    if (isDynamic && dynamicSlugByParent) {
+      const parentKey = outSegs.join("/");
+      const existing = dynamicSlugByParent.get(parentKey);
+      if (existing) {
+        mapped = existing;
+      } else {
+        dynamicSlugByParent.set(parentKey, mapped);
+      }
+    }
+    outSegs.push(mapped);
+  }
+  return outSegs.join("/");
 }
 
 function rewriteRouterLinks(source) {
@@ -158,8 +176,10 @@ for (const file of files) {
   }
 }
 
+const dynamicSlugByParent = new Map();
+
 for (const route of discoveredRoutes) {
-  const subDir = routePathToAppDir(route.routePath);
+  const subDir = routePathToAppDir(route.routePath, dynamicSlugByParent);
   const targetDir = subDir ? join(projectRoot, "app", subDir) : join(projectRoot, "app");
   const targetFile = join(targetDir, `page.${pageExt}`);
   if ((await exists(join(targetDir, "page.tsx"))) || (await exists(join(targetDir, "page.jsx")))) {
@@ -187,7 +207,7 @@ for (const route of discoveredRoutes) {
 
 // Scaffold Server Component stubs for Express/EJS SSR routes not already covered by CSR pages
 for (const ssr of discoveredSsrRoutes) {
-  const subDir = routePathToAppDir(ssr.routePath);
+  const subDir = routePathToAppDir(ssr.routePath, dynamicSlugByParent);
   const targetDir = subDir ? join(projectRoot, "app", subDir) : join(projectRoot, "app");
   if ((await exists(join(targetDir, "page.tsx"))) || (await exists(join(targetDir, "page.jsx")))) {
     continue;
