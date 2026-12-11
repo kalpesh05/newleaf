@@ -51,6 +51,20 @@ const SUBJECT_ALIASES: Record<string, string> = {
   nextjs: "next",
 };
 
+const TARGET_ALIASES: Record<string, string> = {
+  vite: "cra-to-vite",
+  react19: "react@19",
+  router: "react-router-v5-to-v6",
+  "router-v6": "react-router-v5-to-v6",
+  nextjs: "react-to-nextjs",
+  state: "redux-to-rtk",
+  query: "fetch-to-tanstack-query",
+  vitest: "enzyme-to-vitest",
+  test: "enzyme-to-vitest",
+  ts: "proptypes-to-ts",
+  tailwind: "css-in-js-to-tailwind",
+};
+
 export function parseTargetSpec(raw: string): { subject: string; targetVersion: string } {
   const atIdx = raw.lastIndexOf("@");
   if (atIdx > 0) {
@@ -364,7 +378,8 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
   const warnings: string[] = [...scan.warnings];
   const targets = options.targets ?? [];
 
-  for (const rawTarget of targets) {
+  for (const rawInputTarget of targets) {
+    const rawTarget = TARGET_ALIASES[rawInputTarget] ?? rawInputTarget;
     const migrationPack = packs.find(
       (p) => p.manifest.kind === "migration" && p.manifest.id === rawTarget,
     );

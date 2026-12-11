@@ -2,7 +2,14 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { runCommand, runPackTest } from "../src/index.js";
+import {
+  runCommand,
+  runPackTest,
+  runPlan,
+  type EndOfLifeClient,
+  type OsvClient,
+  type RegistryClient,
+} from "../src/index.js";
 
 const PACKS_DIR = resolve(import.meta.dirname, "../../../packs");
 const tempDirs: string[] = [];
@@ -194,5 +201,51 @@ describe("Sprint 3 target: --target tailwind (css-in-js-to-tailwind AST)", () =>
 
     const ignored = await readFile(join(root, "src/ignored.tsx"), "utf8");
     expect(ignored).toContain("styled.div`display: flex;`");
+  });
+});
+
+describe("v2 short --target aliases in runPlan", () => {
+  it("resolves vite, router-v6, state, query, vitest, ts, tailwind, and nextjs aliases", async () => {
+    const root = await makeTempProject({
+      "package.json": JSON.stringify({
+        name: "alias-test",
+        version: "1.0.0",
+        dependencies: { react: "^17.0.2" },
+      }),
+      "package-lock.json": JSON.stringify({
+        name: "alias-test",
+        version: "1.0.0",
+        lockfileVersion: 3,
+        packages: { "": { name: "alias-test", version: "1.0.0" } },
+      }),
+    });
+
+    const offlineMocks: {
+      registryClient: RegistryClient;
+      osvClient: OsvClient;
+      eolClient: EndOfLifeClient;
+    } = {
+      registryClient: { getPackageSummary: () => Promise.resolve(undefined) },
+      osvClient: { queryBatch: () => Promise.resolve(new Map()) },
+      eolClient: { getNodeCycles: () => Promise.resolve([]) },
+    };
+
+    const plan = await runPlan({
+      projectRoot: root,
+      targets: ["vite", "router-v6", "state", "query", "vitest", "ts", "tailwind"],
+      packDirs: [PACKS_DIR],
+      scanOptions: offlineMocks,
+      writePlan: false,
+    });
+
+    expect(plan.steps.map((s) => s.packId)).toEqual([
+      "cra-to-vite",
+      "react-router-v5-to-v6",
+      "redux-to-rtk",
+      "fetch-to-tanstack-query",
+      "enzyme-to-vitest",
+      "proptypes-to-ts",
+      "css-in-js-to-tailwind",
+    ]);
   });
 });
