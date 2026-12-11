@@ -191,7 +191,7 @@ describe("planner", () => {
       await mkdir(join(dir, "src"), { recursive: true });
       await writeFile(
         join(dir, "src", "TopBar.jsx"),
-        `export function TopBar() {\n  const v = window.localStorage.getItem("appVersion");\n  const u = localStorage.getItem("user");\n  return v || u;\n}\n`,
+        `export function TopBar() {\n  const v = window.localStorage.getItem("appVersion");\n  const u = localStorage.getItem("user");\n  const p = window.location.pathname;\n  return v || u || p;\n}\n`,
       );
       const res = await runCommand(
         process.execPath,
@@ -204,6 +204,7 @@ describe("planner", () => {
       expect(out).toContain(
         '(typeof localStorage !== "undefined" ? localStorage.getItem("appVersion") : null)',
       );
+      expect(out).toContain('(typeof window !== "undefined" ? window.location.pathname : "")');
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

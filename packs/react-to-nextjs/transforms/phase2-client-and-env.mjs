@@ -66,6 +66,12 @@ function transformClientAndEnv(source) {
     '(typeof $1 !== "undefined" ? $1.getItem($2) : null)',
   );
 
+  // Guard read-only window.location.<prop> expressions at module top-level (skipping assignments)
+  out = out.replace(
+    /(?<!typeof\s+window\s*!==\s*["']undefined["']\s*\?\s*)\bwindow\.location\.(pathname|href|search|origin|host|hostname|hash)\b(?!\s*=[^=])/g,
+    '(typeof window !== "undefined" ? window.location.$1 : "")',
+  );
+
   // react-joyride v3 uses named { Joyride } export instead of default export
   out = out.replace(
     /import\s+([A-Za-z0-9_]+)\s*,\s*\{([^}]+)\}\s+from\s+["']react-joyride["'];?/g,
