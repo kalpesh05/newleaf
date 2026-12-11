@@ -1,0 +1,27 @@
+{
+  "dependencyMoves": [],
+  "companions": [
+    {
+      "name": "vitest",
+      "to": "^2.1.8",
+      "reason": "Vitest test runner replaces Jest."
+    },
+    {
+      "name": "@testing-library/react",
+      "to": "^16.1.0",
+      "reason": "React Testing Library replaces Enzyme."
+    }
+  ],
+  "incompatible": [],
+  "replacements": [
+    {
+      "name": "enzyme",
+      "suggest": ["@testing-library/react@^16.1.0"],
+      "reason": "Enzyme is incompatible with React 18/19; migrate to React Testing Library."
+    }
+  ],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["test"]
+  }
+}

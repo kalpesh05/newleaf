@@ -1,0 +1,13 @@
+[
+  {
+    "id": "styled-components-rsc-incompatible",
+    "title": "styled-components runtime incompatible with Server Components",
+    "severity": "medium",
+    "category": "runtime",
+    "description": "Static styled.<tag> components are converted to Tailwind CSS utility classes; dynamic interpolations are flagged with TODO(migrate).",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": ["Ensure Tailwind CSS is configured in your bundler/PostCSS setup."],
+    "sources": ["https://tailwindcss.com/docs"]
+  }
+]

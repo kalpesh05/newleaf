@@ -1,0 +1,26 @@
+[
+  {
+    "id": "enzyme-shallow-mount",
+    "title": "shallow()/mount() replaced by RTL render()",
+    "severity": "high",
+    "category": "api-removal",
+    "description": "Enzyme shallow() and mount() are replaced by React Testing Library render() and screen/fireEvent.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": [
+      "Replace Enzyme wrapper assertions (.find, .state, .instance) with RTL queries."
+    ],
+    "sources": ["https://testing-library.com/docs/react-testing-library/migrate-from-enzyme/"]
+  },
+  {
+    "id": "jest-to-vi",
+    "title": "jest.* globals replaced by vi.*",
+    "severity": "medium",
+    "category": "tooling",
+    "description": "Jest mock/spy globals (jest.fn, jest.spyOn, jest.mock) are rewritten to Vitest vi.*.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": [],
+    "sources": ["https://vitest.dev/guide/migration.html"]
+  }
+]

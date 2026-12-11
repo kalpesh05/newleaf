@@ -1,0 +1,32 @@
+{
+  "apiVersion": 1,
+  "id": "react-router-v5-to-v6",
+  "title": "React Router v5 to v6",
+  "kind": "migration",
+  "subject": "react-router-dom",
+  "from": ">=5.0.0 <6.0.0",
+  "to": "6.x",
+  "status": "draft",
+  "confidence": "high",
+  "lastVerified": "2026-12-11",
+  "maintainers": ["newleaf-team"],
+  "sources": [
+    {
+      "title": "Upgrading from v5 | React Router",
+      "url": "https://reactrouter.com/en/main/upgrading/v5"
+    }
+  ],
+  "files": {
+    "breakingChanges": "breaking-changes.json",
+    "rules": "rules.json"
+  },
+  "transforms": [
+    {
+      "id": "router-v5-to-v6-codemod",
+      "type": "jscodeshift",
+      "path": "transforms/router-v6.mjs",
+      "appliesTo": ["**/*.{js,jsx,ts,tsx}"],
+      "risk": "medium"
+    }
+  ]
+}

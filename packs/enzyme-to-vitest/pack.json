@@ -1,0 +1,36 @@
+{
+  "apiVersion": 1,
+  "id": "enzyme-to-vitest",
+  "title": "Enzyme / Jest to Vitest / React Testing Library",
+  "kind": "migration",
+  "subject": "enzyme",
+  "from": ">=3.0.0 <4.0.0",
+  "to": "vitest-2",
+  "status": "draft",
+  "confidence": "medium",
+  "lastVerified": "2026-12-11",
+  "maintainers": ["newleaf-team"],
+  "sources": [
+    {
+      "title": "Migrating from Enzyme to React Testing Library",
+      "url": "https://testing-library.com/docs/react-testing-library/migrate-from-enzyme/"
+    },
+    {
+      "title": "Migrating from Jest to Vitest",
+      "url": "https://vitest.dev/guide/migration.html"
+    }
+  ],
+  "files": {
+    "breakingChanges": "breaking-changes.json",
+    "rules": "rules.json"
+  },
+  "transforms": [
+    {
+      "id": "enzyme-to-vitest-codemod",
+      "type": "jscodeshift",
+      "path": "transforms/vitest.mjs",
+      "appliesTo": ["**/*.{js,jsx,ts,tsx}"],
+      "risk": "medium"
+    }
+  ]
+}

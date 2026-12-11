@@ -1,0 +1,32 @@
+{
+  "apiVersion": 1,
+  "id": "proptypes-to-ts",
+  "title": "JavaScript / PropTypes to TypeScript",
+  "kind": "migration",
+  "subject": "react",
+  "from": ">=16.0.0 <20.0.0",
+  "to": "typescript-5",
+  "status": "draft",
+  "confidence": "medium",
+  "lastVerified": "2026-12-11",
+  "maintainers": ["newleaf-team"],
+  "sources": [
+    {
+      "title": "TypeScript with React",
+      "url": "https://react.dev/learn/typescript"
+    }
+  ],
+  "files": {
+    "breakingChanges": "breaking-changes.json",
+    "rules": "rules.json"
+  },
+  "transforms": [
+    {
+      "id": "proptypes-to-ts-codemod",
+      "type": "jscodeshift",
+      "path": "transforms/proptypes-to-ts.mjs",
+      "appliesTo": ["**/*.{js,jsx}"],
+      "risk": "medium"
+    }
+  ]
+}

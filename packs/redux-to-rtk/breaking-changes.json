@@ -1,0 +1,24 @@
+[
+  {
+    "id": "create-store-deprecated",
+    "title": "createStore() replaced by configureStore()",
+    "severity": "medium",
+    "category": "api-removal",
+    "description": "Classic Redux createStore is deprecated in favor of @reduxjs/toolkit configureStore({ reducer }).",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": ["Verify middleware and devtools configuration in configureStore."],
+    "sources": ["https://redux.js.org/usage/migrating-to-modern-redux"]
+  },
+  {
+    "id": "switch-reducer-to-slice",
+    "title": "Switch/case reducers replaced by createSlice()",
+    "severity": "medium",
+    "category": "behaviour-change",
+    "description": "Legacy switch/case reducers and connect() HOCs should migrate to createSlice() and useSelector/useDispatch.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": ["Replace connect() HOCs with useSelector and useDispatch hooks."],
+    "sources": ["https://redux.js.org/usage/migrating-to-modern-redux"]
+  }
+]

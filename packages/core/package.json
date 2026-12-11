@@ -1,6 +1,6 @@
 {
   "name": "newleaf-core",
-  "version": "0.0.18",
+  "version": "0.0.19",
   "description": "Core engine for NewLeaf: safe, verified upgrades and migrations for JS/TS projects",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -25,6 +25,7 @@
   "dependencies": {
     "execa": "^9.5.2",
     "semver": "^7.6.3",
+    "typescript": "^5.7.3",
     "zod": "^3.24.1"
   },
   "devDependencies": {

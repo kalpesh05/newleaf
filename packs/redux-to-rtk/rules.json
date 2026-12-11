@@ -1,0 +1,22 @@
+{
+  "dependencyMoves": [],
+  "companions": [
+    {
+      "name": "@reduxjs/toolkit",
+      "to": "^2.5.0",
+      "reason": "Redux Toolkit replaces legacy createStore and switch/case reducers."
+    }
+  ],
+  "incompatible": [],
+  "replacements": [
+    {
+      "name": "redux",
+      "suggest": ["@reduxjs/toolkit@^2.5.0"],
+      "reason": "Classic redux createStore is deprecated in favor of @reduxjs/toolkit configureStore and createSlice."
+    }
+  ],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "typecheck", "test"]
+  }
+}

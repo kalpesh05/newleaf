@@ -1,0 +1,16 @@
+{
+  "dependencyMoves": [],
+  "companions": [
+    {
+      "name": "@tanstack/react-query",
+      "to": "^5.62.0",
+      "reason": "TanStack Query replaces manual useEffect + fetch + loading/error state."
+    }
+  ],
+  "incompatible": [],
+  "replacements": [],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "typecheck", "test"]
+  }
+}

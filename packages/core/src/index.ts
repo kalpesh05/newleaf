@@ -14,3 +14,4 @@ export * from "./llm/index.js";
 export * from "./repair/index.js";
 export * from "./apply/index.js";
 export * from "./benchmark/index.js";
+export * from "./pipeline/index.js";

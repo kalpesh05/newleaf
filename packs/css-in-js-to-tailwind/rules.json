@@ -1,0 +1,22 @@
+{
+  "dependencyMoves": [],
+  "companions": [
+    {
+      "name": "tailwindcss",
+      "to": "^4.0.0",
+      "reason": "Tailwind CSS replaces runtime styled-components."
+    }
+  ],
+  "incompatible": [],
+  "replacements": [
+    {
+      "name": "styled-components",
+      "suggest": ["tailwindcss@^4.0.0"],
+      "reason": "Runtime CSS-in-JS blocks React Server Components; migrate to Tailwind CSS."
+    }
+  ],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "typecheck", "test"]
+  }
+}

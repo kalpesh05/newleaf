@@ -1,0 +1,13 @@
+[
+  {
+    "id": "proptypes-to-ts-interfaces",
+    "title": "PropTypes converted to TypeScript interfaces",
+    "severity": "medium",
+    "category": "tooling",
+    "description": "Component.propTypes definitions are converted to TypeScript interfaces and .js/.jsx files are renamed to .ts/.tsx.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": ["Run tsc --noEmit and refine any inferred unknown types."],
+    "sources": ["https://react.dev/learn/typescript"]
+  }
+]

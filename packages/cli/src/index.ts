@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
+import { runInteractiveWizard } from "./interactive.js";
 import {
   AnthropicProvider,
   OpenAICompatibleProvider,
@@ -13,6 +14,8 @@ import {
   loadConfig,
   loadPacksFromDirs,
   prepareOutDirWorkspace,
+  renderAnalyzeMarkdown,
+  renderAnalyzeTerminal,
   renderLlmsTxt,
   renderPackGuideMarkdown,
   renderPlanHtml,
@@ -22,6 +25,7 @@ import {
   renderScanMarkdown,
   renderScanTerminal,
   renderUpgradeHealthBadgeSvg,
+  runAnalyze,
   runApply,
   runApplyAll,
   runApplyNext,
@@ -33,7 +37,7 @@ import {
   type LlmProvider,
 } from "newleaf-core";
 
-export const CLI_VERSION = "0.0.18";
+export const CLI_VERSION = "0.0.19";
 
 export function createProgram(): Command {
   const program = new Command();
@@ -46,21 +50,99 @@ export function createProgram(): Command {
     .option("--verbose", "Print detailed logs", false);
 
   program
+    .command("interactive")
+    .description("Auto-detect stack and interactively pick migration targets")
+    .option("--dir <path>", "Target project directory", ".")
+    .option("--offline", "Use cached data only without network requests", false)
+    .action(async (opts: { dir: string; offline: boolean }, cmd: Command) => {
+      const globals = cmd.optsWithGlobals<{ json?: boolean }>();
+      const projectRoot = resolve(opts.dir);
+      try {
+        const res = await runInteractiveWizard({
+          projectRoot,
+          offline: opts.offline,
+        });
+        if (globals.json) {
+          process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+        }
+      } catch (error) {
+        if (error instanceof NewLeafError) {
+          process.stderr.write(`${error.format()}\n`);
+          process.exitCode = 2;
+          return;
+        }
+        throw error;
+      }
+    });
+
+  program
+    .command("analyze")
+    .description("Run pre-migration readiness audit and generate migration-audit.md")
+    .option("--dir <path>", "Target project directory", ".")
+    .action(async (opts: { dir: string }, cmd: Command) => {
+      const globals = cmd.optsWithGlobals<{ json?: boolean }>();
+      const projectRoot = resolve(opts.dir);
+      try {
+        const report = await runAnalyze({ projectRoot });
+        if (globals.json) {
+          process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+        } else {
+          const auditPath = join(projectRoot, "migration-audit.md");
+          await writeFile(auditPath, renderAnalyzeMarkdown(report), "utf8");
+          process.stdout.write(renderAnalyzeTerminal(report));
+          process.stderr.write(`[newleaf] Readiness audit report: ${auditPath}\n`);
+        }
+      } catch (error) {
+        if (error instanceof NewLeafError) {
+          process.stderr.write(`${error.format()}\n`);
+          process.exitCode = 2;
+          return;
+        }
+        throw error;
+      }
+    });
+
+  program
     .command("scan")
     .description("Scan project dependencies, Node EOL, advisories, and upgrade paths")
     .option("--dir <path>", "Target project directory", ".")
     .option("--format <format>", "Output format (terminal, md, html, json)", "terminal")
     .option("--offline", "Use cached data only without network requests", false)
     .option("--badge <file>", "Write an upgrade-health SVG badge to the given path")
+    .option("--analyze", "Run pre-migration readiness audit and generate migration-audit.md", false)
     .action(
       async (
-        opts: { dir: string; format: string; offline: boolean; badge?: string },
+        opts: { dir: string; format: string; offline: boolean; badge?: string; analyze: boolean },
         cmd: Command,
       ) => {
         const globals = cmd.optsWithGlobals<{ json?: boolean; verbose?: boolean }>();
         const logger = createLogger({ level: globals.verbose ? "debug" : "silent" });
         const projectRoot = resolve(opts.dir);
         const outputFormat = globals.json ? "json" : opts.format;
+
+        if (opts.analyze) {
+          try {
+            const report = await runAnalyze({ projectRoot });
+            if (outputFormat === "json") {
+              process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+            } else if (outputFormat === "md") {
+              process.stdout.write(renderAnalyzeMarkdown(report));
+            } else {
+              const auditPath = join(projectRoot, "migration-audit.md");
+              await writeFile(auditPath, renderAnalyzeMarkdown(report), "utf8");
+              process.stdout.write(renderAnalyzeTerminal(report));
+              process.stderr.write(`[newleaf] Readiness audit report: ${auditPath}\n`);
+            }
+          } catch (error) {
+            if (error instanceof NewLeafError) {
+              process.stderr.write(`${error.format()}\n`);
+              process.exitCode = 2;
+              return;
+            }
+            throw error;
+          }
+          return;
+        }
 
         const onProgress = globals.json
           ? undefined
@@ -214,6 +296,11 @@ export function createProgram(): Command {
     .option("--out-dir <path>", "Copy project into a new folder and apply changes there")
     .option("--dir <path>", "Target project directory", ".")
     .option("--dry-run", "Preview changes without modifying files", false)
+    .option(
+      "--auto-branch",
+      "Auto-create chore/react-modernize branch if working tree is dirty",
+      false,
+    )
     .option("--skip-install", "Skip package manager install", false)
     .action(
       async (
@@ -224,6 +311,7 @@ export function createProgram(): Command {
           outDir?: string;
           dir: string;
           dryRun: boolean;
+          autoBranch: boolean;
           skipInstall: boolean;
         },
         cmd: Command,
@@ -287,6 +375,11 @@ export function createProgram(): Command {
             if (globals.json) {
               process.stdout.write(`${JSON.stringify(results, null, 2)}\n`);
             } else {
+              for (const r of results) {
+                if (opts.dryRun && r.dryRunPreview) {
+                  process.stdout.write(`\n=== Dry-Run Diff (${r.stepId}) ===\n${r.dryRunPreview}`);
+                }
+              }
               process.stdout.write(`Applied ${String(results.length)} step(s).\n`);
             }
             const allOk = results.every((r) => r.status === "success");
@@ -307,6 +400,7 @@ export function createProgram(): Command {
                 projectRoot,
                 stepId: opts.step ?? "",
                 dryRun: opts.dryRun,
+                autoBranch: opts.autoBranch,
                 skipInstall: opts.skipInstall,
                 config,
                 ...(llmProvider !== undefined ? { llmProvider } : {}),
@@ -327,6 +421,9 @@ export function createProgram(): Command {
           if (globals.json) {
             process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
           } else {
+            if (opts.dryRun && result.dryRunPreview) {
+              process.stdout.write(result.dryRunPreview);
+            }
             process.stdout.write(
               `Step ${result.stepId} (${result.branch}): ${result.status} | commits=${String(result.commits.length)} | unresolved=${String(result.unresolved.length)}\n`,
             );
@@ -537,5 +634,10 @@ function isCliEntrypoint(): boolean {
 }
 
 if (isCliEntrypoint()) {
-  void createProgram().parseAsync();
+  const rawArgs = process.argv.slice(2);
+  if (rawArgs.includes("--interactive") || (rawArgs.length === 0 && process.stdin.isTTY)) {
+    void runInteractiveWizard({ projectRoot: resolve(".") });
+  } else {
+    void createProgram().parseAsync();
+  }
 }

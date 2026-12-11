@@ -75,16 +75,20 @@ function parseImports(source) {
 function routePathToAppDir(routePath, dynamicSlugByParent) {
   const cleaned = routePath.trim().replace(/^\/+|\/+$/g, "");
   if (!cleaned) return "";
+  const rawSegs = cleaned
+    .split("/")
+    .map((s) => s.trim())
+    .filter(Boolean);
   const outSegs = [];
-  for (const rawSeg of cleaned.split("/")) {
-    const seg = rawSeg.trim();
-    if (!seg) continue;
+  for (let i = 0; i < rawSegs.length; i++) {
+    const seg = rawSegs[i];
+    const isLast = i === rawSegs.length - 1;
     let mapped;
     const isDynamic = seg === "*" || seg.startsWith(":");
     if (seg === "*") {
-      mapped = "[...slug]";
+      mapped = isLast ? "[...slug]" : "[slug]";
     } else if (seg.startsWith(":") && seg.endsWith("?")) {
-      mapped = `[[...${seg.slice(1, -1)}]]`;
+      mapped = isLast ? `[[...${seg.slice(1, -1)}]]` : `[${seg.slice(1, -1)}]`;
     } else if (seg.startsWith(":")) {
       mapped = `[${seg.slice(1)}]`;
     } else {

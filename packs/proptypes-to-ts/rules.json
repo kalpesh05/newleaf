@@ -1,0 +1,27 @@
+{
+  "dependencyMoves": [],
+  "companions": [
+    {
+      "name": "typescript",
+      "to": "^5.7.3",
+      "reason": "TypeScript compiler replaces runtime PropTypes validation."
+    },
+    {
+      "name": "@types/react",
+      "to": "^19.0.0",
+      "reason": "React TypeScript definitions."
+    }
+  ],
+  "incompatible": [],
+  "replacements": [
+    {
+      "name": "prop-types",
+      "suggest": ["typescript@^5.7.3"],
+      "reason": "Runtime prop-types is replaced by compile-time TypeScript interfaces."
+    }
+  ],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["typecheck", "build"]
+  }
+}

@@ -20,5 +20,13 @@
     "breakingChanges": "breaking-changes.json",
     "rules": "rules.json"
   },
-  "transforms": []
+  "transforms": [
+    {
+      "id": "react19-codemod",
+      "type": "jscodeshift",
+      "path": "transforms/react19.mjs",
+      "appliesTo": ["**/*.{js,jsx,ts,tsx}"],
+      "risk": "medium"
+    }
+  ]
 }

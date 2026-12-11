@@ -1,0 +1,35 @@
+[
+  {
+    "id": "switch-to-routes",
+    "title": "<Switch> replaced by <Routes>",
+    "severity": "high",
+    "category": "api-removal",
+    "description": "React Router v6 replaces <Switch> with <Routes> and <Route component={X}> with <Route element={<X />} />.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": ["Verify nested route paths and index routes."],
+    "sources": ["https://reactrouter.com/en/main/upgrading/v5"]
+  },
+  {
+    "id": "use-history-to-use-navigate",
+    "title": "useHistory() replaced by useNavigate()",
+    "severity": "high",
+    "category": "api-removal",
+    "description": "useHistory() is removed in v6; use useNavigate() instead.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": ["Verify any custom history.listen calls."],
+    "sources": ["https://reactrouter.com/en/main/upgrading/v5"]
+  },
+  {
+    "id": "redirect-to-navigate",
+    "title": "<Redirect> replaced by <Navigate replace>",
+    "severity": "medium",
+    "category": "api-removal",
+    "description": "<Redirect to=\"...\" /> is replaced by <Navigate to=\"...\" replace />.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": [],
+    "sources": ["https://reactrouter.com/en/main/upgrading/v5"]
+  }
+]

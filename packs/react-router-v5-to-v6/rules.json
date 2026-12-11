@@ -1,0 +1,10 @@
+{
+  "dependencyMoves": [{ "name": "react-router-dom", "to": "^6.28.0" }],
+  "companions": [],
+  "incompatible": [],
+  "replacements": [],
+  "knownBadVersions": [],
+  "verifyHints": {
+    "commands": ["build", "typecheck", "test"]
+  }
+}

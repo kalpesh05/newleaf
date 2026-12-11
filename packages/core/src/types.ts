@@ -99,6 +99,7 @@ export interface StepResult {
   verify: VerifyResult[];
   repairAttempts: number;
   unresolved: string[];
+  dryRunPreview?: string;
 }
 
 export interface CommandResult {

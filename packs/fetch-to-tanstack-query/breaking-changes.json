@@ -1,0 +1,13 @@
+[
+  {
+    "id": "query-client-provider",
+    "title": "Wrap app root in <QueryClientProvider>",
+    "severity": "medium",
+    "category": "config",
+    "description": "TanStack Query requires a <QueryClientProvider client={queryClient}> at the application root.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": ["Wrap your root App component in <QueryClientProvider client={queryClient}>."],
+    "sources": ["https://tanstack.com/query/latest/docs/framework/react/quick-start"]
+  }
+]

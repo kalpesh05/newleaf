@@ -2,6 +2,29 @@ import { NewLeafError } from "../errors.js";
 import type { Logger } from "../logger.js";
 import { runCommand } from "../run-command.js";
 
+export async function hasUncommittedChanges(cwd: string, logger?: Logger): Promise<boolean> {
+  const res = await runCommand("git", ["status", "--porcelain"], {
+    cwd,
+    ...(logger !== undefined ? { logger } : {}),
+    throwOnNonZero: true,
+  });
+  return res.stdout.trim().length > 0;
+}
+
+export async function ensureModernizeBranch(
+  cwd: string,
+  branchName = "chore/react-modernize",
+  logger?: Logger,
+): Promise<{ branch: string; created: boolean; hadUncommittedChanges: boolean }> {
+  const dirty = await hasUncommittedChanges(cwd, logger);
+  const current = await getCurrentBranch(cwd, logger);
+  if (current === branchName) {
+    return { branch: current, created: false, hadUncommittedChanges: dirty };
+  }
+  await checkoutNewBranch(cwd, branchName, logger);
+  return { branch: branchName, created: true, hadUncommittedChanges: dirty };
+}
+
 export async function ensureCleanTree(cwd: string, logger?: Logger): Promise<void> {
   const res = await runCommand("git", ["status", "--porcelain"], {
     cwd,

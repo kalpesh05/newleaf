@@ -1,5 +1,8 @@
-import { access, cp, mkdir, readFile, writeFile } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { access, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join, relative, resolve } from "node:path";
+import { formatDryRunPreview } from "../pipeline/diff-writer.js";
+import type { FileChange } from "../pipeline/plugin-api.js";
 import { loadConfig, type NewLeafConfig } from "../config.js";
 import { NewLeafError } from "../errors.js";
 import type { LlmProvider } from "../llm/provider.js";
@@ -16,6 +19,7 @@ import {
   commitAll,
   deleteBranch,
   ensureCleanTree,
+  ensureModernizeBranch,
   getCurrentBranch,
   getHeadCommit,
   resetHard,
@@ -63,10 +67,85 @@ export interface RunApplyOptions {
   projectRoot: string;
   stepId: string;
   dryRun?: boolean;
+  autoBranch?: boolean;
   skipInstall?: boolean;
   config?: NewLeafConfig;
   llmProvider?: LlmProvider;
   logger?: Logger;
+}
+
+const DRY_RUN_SKIP_DIRS = new Set(["node_modules", ".git", ".newleaf", "dist", "build"]);
+
+async function collectTextFiles(
+  rootDir: string,
+  dir: string,
+  out: Map<string, string>,
+): Promise<void> {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (DRY_RUN_SKIP_DIRS.has(entry.name)) continue;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await collectTextFiles(rootDir, full, out);
+    } else if (
+      /\.(js|jsx|ts|tsx|mjs|cjs|json|html|css|md)$/i.test(entry.name) ||
+      entry.name === ".nvmrc" ||
+      entry.name === ".node-version" ||
+      entry.name === "Dockerfile" ||
+      entry.name.startsWith(".env")
+    ) {
+      const rel = relative(rootDir, full).replace(/\\/g, "/");
+      out.set(rel, await readFile(full, "utf8"));
+    }
+  }
+}
+
+async function generateStepDryRunPreview(
+  projectRoot: string,
+  step: UpgradeStep,
+  logger?: Logger,
+): Promise<string> {
+  const tempRoot = await mkdtemp(join(tmpdir(), "newleaf-dryrun-"));
+  try {
+    await cp(projectRoot, tempRoot, {
+      recursive: true,
+      filter: (src) => !DRY_RUN_SKIP_DIRS.has(basename(src)),
+    });
+    const before = new Map<string, string>();
+    await collectTextFiles(tempRoot, tempRoot, before);
+
+    await updatePackageJsonDeps(tempRoot, step.dependencyChanges);
+    for (const transform of step.transforms) {
+      await runTransform(tempRoot, step, transform, logger);
+    }
+
+    const after = new Map<string, string>();
+    await collectTextFiles(tempRoot, tempRoot, after);
+
+    const changes: FileChange[] = [];
+    const allPaths = new Set([...before.keys(), ...after.keys()]);
+    for (const rel of [...allPaths].sort()) {
+      const orig = before.get(rel) ?? "";
+      const next = after.get(rel) ?? "";
+      if (orig !== next) {
+        changes.push({
+          path: rel,
+          originalContent: orig,
+          newContent: next,
+          ...(before.has(rel) ? {} : { created: true }),
+          ...(after.has(rel) ? {} : { deleted: true }),
+        });
+      }
+    }
+    return formatDryRunPreview(changes, []);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
 }
 
 export async function runApply(options: RunApplyOptions): Promise<StepResult> {
@@ -103,6 +182,7 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
   const isResuming = existingProgress?.status === "in_progress";
 
   if (options.dryRun) {
+    const dryRunPreview = await generateStepDryRunPreview(root, step, options.logger);
     return {
       stepId: step.id,
       branch: branchName,
@@ -111,11 +191,16 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
       verify: [],
       repairAttempts: 0,
       unresolved: step.blockers,
+      dryRunPreview,
     };
   }
 
   if (!isResuming) {
-    await ensureCleanTree(root, options.logger);
+    if (options.autoBranch) {
+      await ensureModernizeBranch(root, "chore/react-modernize", options.logger);
+    } else {
+      await ensureCleanTree(root, options.logger);
+    }
   }
 
   const currentBranch = await getCurrentBranch(root, options.logger);
