@@ -322,7 +322,11 @@ if (!(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
       }
       if (!rootCreated && /export\s+default\s+/.test(entrySrc)) {
         const importPath = `../${entryRel.replace(/\.(tsx|jsx|ts|js)$/, "")}`;
+        const providersAlreadyHasRouter =
+          (await exists(join(projectRoot, "app", "providers.tsx"))) ||
+          (await exists(join(projectRoot, "app", "providers.jsx")));
         const usesRouterWithoutProvider =
+          !providersAlreadyHasRouter &&
           /from\s+["']react-router-dom["']/.test(entrySrc) &&
           !/<(?:BrowserRouter|HashRouter|MemoryRouter)\b/.test(entrySrc);
         await mkdir(join(projectRoot, "app"), { recursive: true });

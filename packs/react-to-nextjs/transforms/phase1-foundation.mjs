@@ -144,8 +144,11 @@ for (const htmlRel of ["index.html", "public/index.html"]) {
   }
 }
 
-// 4b. Detect react-redux + store file if present
+// 4b. Detect react-redux + store file and react-router-dom
 const hasRedux = Boolean(pkg?.dependencies?.["react-redux"] || pkg?.devDependencies?.["react-redux"]);
+const hasRouter = Boolean(
+  pkg?.dependencies?.["react-router-dom"] || pkg?.devDependencies?.["react-router-dom"],
+);
 let detectedStoreImport;
 if (hasRedux) {
   const storeCandidates = [
@@ -197,18 +200,36 @@ if (!(await exists(join(appDir, "layout.tsx"))) && !(await exists(join(appDir, "
 
   let providersImport = "";
   let bodyChildren = "{children}";
-  if (detectedStoreImport) {
+  if (detectedStoreImport || hasRouter) {
     const provExt = isTs ? "tsx" : "jsx";
     const provFile = join(appDir, `providers.${provExt}`);
-    const storeImportLine = detectedStoreImport.isDefault
-      ? `import store from "${detectedStoreImport.spec}";`
-      : `import { store } from "${detectedStoreImport.spec}";`;
     if (!(await exists(provFile))) {
       const childrenType = isTs ? ": { children: ReactNode }" : "";
       const reactNodeImport = isTs ? `import type { ReactNode } from "react";\n` : "";
+      const reduxImports = detectedStoreImport
+        ? `import { Provider } from "react-redux";\n${
+            detectedStoreImport.isDefault
+              ? `import store from "${detectedStoreImport.spec}";`
+              : `import { store } from "${detectedStoreImport.spec}";`
+          }\n`
+        : "";
+      const routerImports = hasRouter
+        ? `import { useEffect, useState } from "react";\nimport { BrowserRouter } from "react-router-dom";\n`
+        : "";
+      const mountGuard = hasRouter
+        ? `  const [mounted, setMounted] = useState(false);\n  useEffect(() => {\n    setMounted(true);\n  }, []);\n`
+        : "";
+      let returnExpr = "{children}";
+      if (hasRouter && detectedStoreImport) {
+        returnExpr = `<Provider store={store}>{mounted ? <BrowserRouter>{children}</BrowserRouter> : null}</Provider>`;
+      } else if (hasRouter) {
+        returnExpr = `(mounted ? <BrowserRouter>{children}</BrowserRouter> : null)`;
+      } else if (detectedStoreImport) {
+        returnExpr = `<Provider store={store}>{children}</Provider>`;
+      }
       await writeFile(
         provFile,
-        `"use client";\n\nimport { Provider } from "react-redux";\n${reactNodeImport}${storeImportLine}\n\nexport function Providers({ children }${childrenType}) {\n  return <Provider store={store}>{children}</Provider>;\n}\n`,
+        `"use client";\n\n${reactNodeImport}${routerImports}${reduxImports}\nexport function Providers({ children }${childrenType}) {\n${mountGuard}  return ${returnExpr};\n}\n`,
         "utf8",
       );
     }
