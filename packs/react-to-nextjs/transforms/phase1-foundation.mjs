@@ -125,6 +125,31 @@ for (const rel of cssCandidates) {
     detectedCss.push(`../${rel}`);
   }
 }
+const entryCandidates = [
+  "src/index.tsx",
+  "src/index.jsx",
+  "src/index.ts",
+  "src/index.js",
+  "src/client/index.tsx",
+  "src/client/index.jsx",
+  "src/client/index.js",
+  "src/main.tsx",
+  "src/main.jsx",
+];
+const seenCss = new Set(detectedCss);
+for (const entryRel of entryCandidates) {
+  const entryPath = join(projectRoot, entryRel);
+  if (!(await exists(entryPath))) continue;
+  const entryContent = await readFile(entryPath, "utf8");
+  for (const m of entryContent.matchAll(
+    /^\s*import\s+["']([^./][^"']*\.(?:css|scss|sass|less))["'];?/gm,
+  )) {
+    if (m[1] && !seenCss.has(m[1])) {
+      seenCss.add(m[1]);
+      detectedCss.push(m[1]);
+    }
+  }
+}
 
 let pageTitle = "Migrated Next.js App";
 let pageDescription = "Migrated from React SPA to Next.js App Router";

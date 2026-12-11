@@ -487,4 +487,78 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("extracts vendor CSS in phase1 and reports oversized components and imported image tags in phase4", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-r2n-enhancements-"));
+    try {
+      await mkdir(join(dir, "src", "client"), { recursive: true });
+      await mkdir(join(dir, "src", "components"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "r2n-enhancements",
+          version: "1.0.0",
+          dependencies: { react: "^18.2.0", "react-dom": "^18.2.0", "react-scripts": "5.0.1" },
+        }),
+      );
+      await writeFile(
+        join(dir, "src", "client", "index.js"),
+        [
+          'import "semantic-ui-css/semantic.min.css";',
+          'import "bootstrap/dist/css/bootstrap.min.css";',
+          'import "../main.scss";',
+          "export default function App() { return null; }",
+        ].join("\n"),
+      );
+      await writeFile(join(dir, "src", "main.scss"), "body { margin: 0; }\n");
+      const longLines = Array.from({ length: 305 }, (_, i) => `// line ${String(i + 1)}`);
+      await writeFile(
+        join(dir, "src", "components", "BigWidget.js"),
+        [...longLines, "export function BigWidget() { return <div>Big</div>; }"].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "components", "LogoBanner.js"),
+        [
+          'import logo from "./logo.png";',
+          'export function LogoBanner() { return <img src={logo} alt="logo" />; }',
+        ].join("\n"),
+      );
+
+      const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+      const phase4 = join(
+        PACKS_DIR,
+        "react-to-nextjs",
+        "transforms",
+        "phase4-optimize-and-parity.mjs",
+      );
+      const r1 = await runCommand("node", [phase1, dir], { cwd: dir });
+      expect(r1.exitCode).toBe(0);
+      const r4 = await runCommand("node", [phase4, dir], { cwd: dir });
+      expect(r4.exitCode).toBe(0);
+
+      const layout = await readFile(join(dir, "app", "layout.jsx"), "utf8");
+      expect(layout).toContain('import "../src/main.scss";');
+      expect(layout).toContain('import "semantic-ui-css/semantic.min.css";');
+      expect(layout).toContain('import "bootstrap/dist/css/bootstrap.min.css";');
+
+      const parityJson = JSON.parse(
+        await readFile(join(dir, ".newleaf", "migration-parity.json"), "utf8"),
+      ) as {
+        optimizations: {
+          oversizedComponents: Array<{ file: string; lines: number }>;
+          importedImageTags: string[];
+        };
+      };
+      expect(parityJson.optimizations.oversizedComponents).toEqual([
+        { file: "src/components/BigWidget.js", lines: 306 },
+      ]);
+      expect(parityJson.optimizations.importedImageTags).toEqual(["src/components/LogoBanner.js"]);
+
+      const parityMd = await readFile(join(dir, ".newleaf", "migration-parity.md"), "utf8");
+      expect(parityMd).toContain("src/components/BigWidget.js");
+      expect(parityMd).toContain("src/components/LogoBanner.js");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -46,6 +46,8 @@ const files = (await walk(projectRoot)).sort();
 const serverComponentCandidates = [];
 const nextImageOpportunities = [];
 const metadataOpportunities = [];
+const oversizedComponents = [];
+const importedImageTags = [];
 const remainingEnvVars = [];
 const clientNonPublicEnvVars = new Set();
 const ssrRoutes = [];
@@ -68,6 +70,16 @@ for (const file of files) {
   }
   if (/<img\b/i.test(content)) {
     nextImageOpportunities.push(rel);
+  }
+  if (
+    /^\s*import\s+\w+\s+from\s+["'][^"']+\.(?:png|jpe?g|svg|webp|gif)["'];?/m.test(content) &&
+    /<img\b/i.test(content)
+  ) {
+    importedImageTags.push(rel);
+  }
+  const lineCount = content.split("\n").length;
+  if (!rel.startsWith("app/") && hasJsx && lineCount > 300) {
+    oversizedComponents.push({ file: rel, lines: lineCount });
   }
   if (/react-helmet/i.test(content)) {
     metadataOpportunities.push(rel);
@@ -156,6 +168,8 @@ const report = {
   optimizations: {
     serverComponentCandidates,
     nextImageOpportunities,
+    importedImageTags,
+    oversizedComponents,
     metadataOpportunities,
     clientNonPublicEnvVars: clientOnlyEnvList,
     ...(hasBabelRc ? { swcMigrationHint: true } : {}),
@@ -183,6 +197,10 @@ const mdLines = [
   ...serverComponentCandidates.slice(0, 15).map((f) => `  - \`${f}\``),
   `- \`next/image\` candidates (\`<img>\` tags): ${nextImageOpportunities.length}`,
   ...nextImageOpportunities.slice(0, 15).map((f) => `  - \`${f}\``),
+  `- \`<img src={importedAsset}>\` StaticImageData candidates (use \`next/image\` or \`.src\`): ${importedImageTags.length}`,
+  ...importedImageTags.slice(0, 15).map((f) => `  - \`${f}\``),
+  `- Oversized components (>300 lines, consider splitting into Server + Client islands): ${oversizedComponents.length}`,
+  ...oversizedComponents.slice(0, 15).map((c) => `  - \`${c.file}\` (${c.lines} lines)`),
   `- Metadata API candidates (\`react-helmet\`): ${metadataOpportunities.length}`,
   ...metadataOpportunities.slice(0, 15).map((f) => `  - \`${f}\``),
   `- Client env vars needing \`NEXT_PUBLIC_\` prefix or \`next.config.mjs\` \`env\`: ${clientOnlyEnvList.length}`,
