@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -185,6 +185,30 @@ describe("safe target selection (adversarial)", () => {
 });
 
 describe("planner", () => {
+  it("guards window.localStorage.getItem without leaving dangling window. in phase2", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-storage-"));
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "src", "TopBar.jsx"),
+        `export function TopBar() {\n  const v = window.localStorage.getItem("appVersion");\n  const u = localStorage.getItem("user");\n  return v || u;\n}\n`,
+      );
+      const res = await runCommand(
+        process.execPath,
+        [join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs"), dir],
+        { cwd: dir },
+      );
+      expect(res.exitCode).toBe(0);
+      const out = await readFile(join(dir, "src", "TopBar.jsx"), "utf8");
+      expect(out).not.toContain("window.(");
+      expect(out).toContain(
+        '(typeof localStorage !== "undefined" ? localStorage.getItem("appVersion") : null)',
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("converts React.lazy routes, multi-line Routes, and optional params in phase3", async () => {
     const dir = await mkdtemp(join(tmpdir(), "newleaf-lazy-routes-"));
     try {

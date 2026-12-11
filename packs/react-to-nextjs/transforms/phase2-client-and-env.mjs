@@ -45,9 +45,9 @@ function transformClientAndEnv(source) {
     '$1typeof $2 !== "undefined" && Object.assign($2,',
   );
 
-  // Guard localStorage/sessionStorage.getItem(...) for SSR safety
+  // Guard localStorage/sessionStorage.getItem(...) (including window.localStorage.getItem) for SSR safety
   out = out.replace(
-    /(?<!typeof\s+(?:localStorage|sessionStorage)\s*!==\s*["']undefined["']\s*\?\s*)\b(localStorage|sessionStorage)\.getItem\(([^()\n]+)\)/g,
+    /(?<!typeof\s+(?:localStorage|sessionStorage)\s*!==\s*["']undefined["']\s*\?\s*)(?<!\.)\b(?:window\.)?(localStorage|sessionStorage)\.getItem\(([^()\n]+)\)/g,
     '(typeof $1 !== "undefined" ? $1.getItem($2) : null)',
   );
 
