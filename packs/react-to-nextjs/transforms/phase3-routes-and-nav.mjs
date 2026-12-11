@@ -61,6 +61,14 @@ function parseImports(source) {
       }
     }
   }
+  // Also support React.lazy / loadable: const Login = lazy(() => import("./pages/Login"))
+  const lazyRegex =
+    /(?:const|let|var)\s+([A-Z][A-Za-z0-9_]*)\s*=\s*(?:React\.)?(?:lazy|loadable)\(\s*(?:\/\*[\s\S]*?\*\/\s*)?\(\)\s*=>\s*import\(\s*(?:\/\*[\s\S]*?\*\/\s*)?["']([^"']+)["']\s*\)\s*\)/g;
+  for (const m of source.matchAll(lazyRegex)) {
+    if (m[1] && m[2]) {
+      imports.set(m[1], { spec: m[2].trim(), isDefault: true });
+    }
+  }
   return imports;
 }
 
@@ -71,6 +79,7 @@ function routePathToAppDir(routePath) {
     .split("/")
     .map((seg) => {
       if (seg === "*") return "[...slug]";
+      if (seg.startsWith(":") && seg.endsWith("?")) return `[[...${seg.slice(1, -1)}]]`;
       if (seg.startsWith(":")) return `[${seg.slice(1)}]`;
       return seg;
     })
@@ -122,12 +131,16 @@ for (const file of files) {
   if (!original.includes("react-router")) continue;
   const imports = parseImports(original);
 
-  // Match <Route path="/..." element={<Comp .../>} /> or component={Comp}
-  const jsxRouteRegex =
-    /<Route\b[^>]*\bpath=["']([^"']+)["'][^>]*\b(?:element=\{<([A-Z][A-Za-z0-9_]*)\b[^>]*\/?>\}|component=\{([A-Z][A-Za-z0-9_]*)\})/g;
-  for (const m of original.matchAll(jsxRouteRegex)) {
-    const routePath = m[1];
-    const compName = m[2] || m[3];
+  // Match <Route ... /> (including multi-line and any attribute order)
+  const jsxRouteTagRegex = /<(?:Route|PrivateRoute|ProtectedRoute)\b([\s\S]*?)\/?>/g;
+  for (const tagMatch of original.matchAll(jsxRouteTagRegex)) {
+    const attrs = tagMatch[1] ?? "";
+    const pathMatch = /\bpath=["']([^"']+)["']/.exec(attrs);
+    const compMatch =
+      /\belement=\{<([A-Z][A-Za-z0-9_]*)\b/.exec(attrs) ??
+      /\bcomponent=\{([A-Z][A-Za-z0-9_]*)\}/.exec(attrs);
+    const routePath = pathMatch?.[1];
+    const compName = compMatch?.[1];
     if (routePath && compName) {
       discoveredRoutes.push({ routePath, compName, sourceFile: file, imports });
     }
@@ -241,6 +254,9 @@ if (!(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
       "src/client/index.tsx",
       "src/client/index.jsx",
       "src/client/index.js",
+      "src/client/client.tsx",
+      "src/client/client.jsx",
+      "src/client/client.js",
       "src/main.tsx",
       "src/main.jsx",
     ]) {
@@ -267,6 +283,16 @@ if (!(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
         );
         rootCreated = true;
         break;
+      }
+      if (!rootCreated && /export\s+default\s+/.test(entrySrc)) {
+        const importPath = `../${entryRel.replace(/\.(tsx|jsx|ts|js)$/, "")}`;
+        await mkdir(join(projectRoot, "app"), { recursive: true });
+        await writeFile(
+          join(projectRoot, "app", `page.${pageExt}`),
+          `import RootEntry from "${importPath}";\n\nexport default function HomePage() {\n  return <RootEntry />;\n}\n`,
+          "utf8",
+        );
+        rootCreated = true;
       }
       if (rootCreated) break;
     }

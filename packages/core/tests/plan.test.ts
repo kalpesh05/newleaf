@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -9,6 +9,7 @@ import {
   loadPacksFromDirs,
   renderPlanHtml,
   renderPlanMarkdown,
+  runCommand,
   runPlan,
   selectSafeTarget,
   type DependencyInfo,
@@ -184,6 +185,40 @@ describe("safe target selection (adversarial)", () => {
 });
 
 describe("planner", () => {
+  it("converts React.lazy routes, multi-line Routes, and optional params in phase3", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-lazy-routes-"));
+    try {
+      await mkdir(join(dir, "src", "client", "pages"), { recursive: true });
+      await writeFile(
+        join(dir, "src", "client", "pages", "Login.jsx"),
+        `export default function Login() { return null; }\n`,
+      );
+      await writeFile(
+        join(dir, "src", "client", "pages", "Embed.jsx"),
+        `export default function Embed() { return null; }\n`,
+      );
+      await writeFile(
+        join(dir, "src", "client", "client.js"),
+        `import { lazy } from "react";\nimport { Routes, Route } from "react-router-dom";\nconst Login = lazy(() => import("./pages/Login"));\nconst Embed = lazy(() => import("./pages/Embed"));\nexport default function ClientApp() {\n  return (\n    <Routes>\n      <Route\n        path="/login"\n        element={<Login />}\n      />\n      <Route path="/embed/:stackId/:tableId?" element={<Embed />} />\n    </Routes>\n  );\n}\n`,
+      );
+
+      const res = await runCommand(
+        process.execPath,
+        [join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs"), dir],
+        { cwd: dir },
+      );
+      expect(res.exitCode).toBe(0);
+
+      await expect(access(join(dir, "app", "login", "page.jsx"))).resolves.toBeUndefined();
+      await expect(
+        access(join(dir, "app", "embed", "[stackId]", "[[...tableId]]", "page.jsx")),
+      ).resolves.toBeUndefined();
+      await expect(access(join(dir, "app", "page.jsx"))).resolves.toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("analyzes entrypoints, SSR vs CSR routes, auth guards, and client env vars during planning", async () => {
     const dir = await mkdtemp(join(tmpdir(), "newleaf-arch-"));
     try {
