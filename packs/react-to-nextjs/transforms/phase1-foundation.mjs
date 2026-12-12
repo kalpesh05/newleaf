@@ -119,22 +119,41 @@ const hasNextConfig =
   (await exists(join(projectRoot, "next.config.mjs"))) ||
   (await exists(join(projectRoot, "next.config.ts"))) ||
   (await exists(join(projectRoot, "next.config.js")));
+const proxyTarget = typeof pkg?.proxy === "string" ? pkg.proxy.trim() : "";
+const hasApiProxy =
+  Boolean(proxyTarget) || detectedEnvKeys.has("API_HOST") || detectedEnvKeys.has("BACKEND_URL");
 if (!hasNextConfig) {
   const sortedEnvKeys = [...detectedEnvKeys].sort();
   const envBlock =
     sortedEnvKeys.length > 0
       ? `\n  env: {\n${sortedEnvKeys.map((k) => `    ${k}: process.env.${k} ?? "",`).join("\n")}\n  },`
       : "";
+  const rewritesBlock = hasApiProxy
+    ? `\n  async rewrites() {\n    const apiTarget = process.env.API_HOST || process.env.BACKEND_URL || process.env.NEXT_PUBLIC_API_HOST || ${JSON.stringify(proxyTarget)};\n    if (!apiTarget || !/^https?:\\/\\//.test(apiTarget)) return [];\n    return [{ source: "/api/:path*", destination: \`\${apiTarget.replace(/\\/$/, "")}/api/:path*\` }];\n  },`
+    : "";
   await writeFile(
     join(projectRoot, "next.config.mjs"),
-    `/** @type {import("next").NextConfig} */\nconst nextConfig = {\n  // Preserves existing <img> behavior; remove once migrated to next/image\n  images: { unoptimized: true },${envBlock}\n};\n\nexport default nextConfig;\n`,
+    `/** @type {import("next").NextConfig} */\nconst nextConfig = {\n  // Preserves existing <img> behavior; remove once migrated to next/image\n  images: { unoptimized: true },${envBlock}${rewritesBlock}\n};\n\nexport default nextConfig;\n`,
     "utf8",
   );
 }
 
-// Copy .env -> .env.local if .env exists and .env.local is missing
+// Copy .env -> .env.local if .env exists and .env.local is missing, or write .env.local.example
 if ((await exists(join(projectRoot, ".env"))) && !(await exists(join(projectRoot, ".env.local")))) {
   await copyFile(join(projectRoot, ".env"), join(projectRoot, ".env.local"));
+} else if (
+  detectedEnvKeys.size > 0 &&
+  !(await exists(join(projectRoot, ".env.local"))) &&
+  !(await exists(join(projectRoot, ".env.local.example")))
+) {
+  const exampleLines = [...detectedEnvKeys]
+    .sort()
+    .map((k) => `${k}=`);
+  await writeFile(
+    join(projectRoot, ".env.local.example"),
+    `# Detected client environment variables — copy to .env.local and fill in values\n${exampleLines.join("\n")}\n`,
+    "utf8",
+  );
 }
 
 // 3. Align tsconfig.json for Next.js App Router if present

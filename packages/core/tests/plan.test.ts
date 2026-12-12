@@ -684,4 +684,56 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("generates API rewrites, .env.local.example, storage guards, and smart auth middleware", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-r2n-v27-"));
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "r2n-v27",
+          version: "1.0.0",
+          proxy: "http://localhost:5000",
+          dependencies: {
+            react: "^18.2.0",
+            "react-dom": "^18.2.0",
+            "react-router-dom": "^6.20.0",
+            "react-scripts": "5.0.1",
+          },
+        }),
+      );
+      await writeFile(
+        join(dir, "src", "RequireAuth.jsx"),
+        [
+          'import { Navigate } from "react-router-dom";',
+          "export function RequireAuth({ children, authed }) {",
+          '  localStorage.setItem("lastSeen", "1");',
+          '  if (!authed) return <Navigate to="/signin" replace />;',
+          "  return children;",
+          "}",
+        ].join("\n"),
+      );
+
+      const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+      const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+      const phase3 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs");
+      expect((await runCommand("node", [phase1, dir], { cwd: dir })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase2, dir], { cwd: dir })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase3, dir], { cwd: dir })).exitCode).toBe(0);
+
+      const nextConfig = await readFile(join(dir, "next.config.mjs"), "utf8");
+      expect(nextConfig).toContain("async rewrites()");
+      expect(nextConfig).toContain("http://localhost:5000");
+
+      const guardFile = await readFile(join(dir, "src", "RequireAuth.jsx"), "utf8");
+      expect(guardFile).toContain('typeof localStorage !== "undefined" && localStorage.setItem(');
+
+      const mw = await readFile(join(dir, "middleware.js"), "utf8");
+      expect(mw).toContain('const LOGIN_ROUTE = "/signin";');
+      expect(mw).toContain("process.env.AUTH_COOKIE_NAME");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

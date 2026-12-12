@@ -397,10 +397,23 @@ if (!(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
 
 // Scaffold Next.js middleware stub if auth guards/redirects are detected
 const detectedGuards = [];
+let detectedLoginRoute = "/login";
+let detectedCookieName = "";
 for (const file of files) {
   const src = await readFile(file, "utf8");
   if (/\b(?:PrivateRoute|ProtectedRoute|AuthRoute|RequireAuth)\b/.test(src)) {
     detectedGuards.push(relative(projectRoot, file).replace(/\\/g, "/"));
+    const redir = /<(?:Navigate|Redirect)\b[^>]*\bto=\{?\s*["'](\/[^"'?]+)/.exec(src);
+    if (redir?.[1]) {
+      detectedLoginRoute = redir[1];
+    }
+  }
+  if (!detectedCookieName) {
+    const cookieMatch =
+      /(?:req\.cookies(?:\[["']([A-Za-z0-9_.-]+)["']\]|\.([A-Za-z0-9_]+))|cookies\.get\(\s*["']([A-Za-z0-9_.-]+)["']\s*\))/.exec(
+        src,
+      );
+    detectedCookieName = cookieMatch?.[1] ?? cookieMatch?.[2] ?? cookieMatch?.[3] ?? "";
   }
 }
 const mwTs = join(projectRoot, "middleware.ts");
@@ -409,9 +422,10 @@ if (detectedGuards.length > 0 && !(await exists(mwTs)) && !(await exists(mwJs)))
   const mwExt = isTs ? "ts" : "js";
   const reqType = isTs ? ": NextRequest" : "";
   const typeImport = isTs ? `import type { NextRequest } from "next/server";\n` : "";
+  const cookieHint = detectedCookieName || "connect.sid";
   await writeFile(
     join(projectRoot, `middleware.${mwExt}`),
-    `import { NextResponse } from "next/server";\n${typeImport}\n// Auth guards detected in: ${detectedGuards.slice(0, 5).join(", ")}\n// TODO: Wire your session/cookie check to redirect unauthenticated users to /login and authenticated users to /dashboard.\nexport function middleware(_request${reqType}) {\n  return NextResponse.next();\n}\n`,
+    `import { NextResponse } from "next/server";\n${typeImport}\n// Auth guards detected in: ${detectedGuards.slice(0, 5).join(", ")}\nconst LOGIN_ROUTE = ${JSON.stringify(detectedLoginRoute)};\nconst PUBLIC_PREFIXES = [LOGIN_ROUTE, "/signup", "/forgot", "/resetpassword", "/sso", "/auth", "/api", "/_next", "/favicon.ico"];\n\n// To enforce server-side redirects before client bundles load, set AUTH_COOKIE_NAME=${cookieHint} in .env.local\nexport function middleware(request${reqType}) {\n  const cookieName = process.env.AUTH_COOKIE_NAME;\n  if (!cookieName) {\n    return NextResponse.next();\n  }\n  const { pathname } = request.nextUrl;\n  if (PUBLIC_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(\`\${prefix}/\`))) {\n    return NextResponse.next();\n  }\n  if (!request.cookies.get(cookieName)?.value) {\n    const loginUrl = request.nextUrl.clone();\n    loginUrl.pathname = LOGIN_ROUTE;\n    loginUrl.searchParams.set("next", pathname);\n    return NextResponse.redirect(loginUrl);\n  }\n  return NextResponse.next();\n}\n\nexport const config = {\n  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],\n};\n`,
     "utf8",
   );
 }

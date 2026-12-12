@@ -66,6 +66,12 @@ function transformClientAndEnv(source) {
     '(typeof $1 !== "undefined" ? $1.getItem($2) : null)',
   );
 
+  // Guard localStorage/sessionStorage.setItem/removeItem(...) statements for SSR safety
+  out = out.replace(
+    /^([ \t]*)(?:window\.)?(localStorage|sessionStorage)\.(setItem|removeItem)\(/gm,
+    '$1typeof $2 !== "undefined" && $2.$3(',
+  );
+
   // Guard read-only window.location.<prop> expressions at module top-level (skipping assignments)
   out = out.replace(
     /(?<!typeof\s+window\s*!==\s*["']undefined["']\s*\?\s*)\bwindow\.location\.(pathname|href|search|origin|host|hostname|hash)\b(?!\s*=[^=])/g,
