@@ -311,6 +311,9 @@ function isBalancedJsx(jsxBody) {
     .replace(/\{\/\*[\s\S]*?\*\/\s*""\}/g, "");
   if (/[{}]/.test(withoutSafeBraces)) return false;
 
+  // Reject unquoted HTML attributes (e.g. width=100) which are invalid in JSX
+  if (/<[A-Za-z][^>]*\s[A-Za-z_:-]+=(?!["'{])[^\s>]+/.test(jsxBody)) return false;
+
   const stack = [];
   const tagRegex = /<\/?([A-Za-z][A-Za-z0-9-]*)([^>]*?)\/?>/g;
   for (const m of jsxBody.matchAll(tagRegex)) {
@@ -343,11 +346,12 @@ function convertEjsToServerComponent(ejsSource, routePath, templateName, locals)
     body = bodyMatch[1];
   }
 
-  // Strip scripts, styles, HTML comments, doctype/head wrappers
+  // Strip scripts, styles, link tags, HTML comments, doctype/head wrappers
   body = body
     .replace(/<!DOCTYPE[^>]*>/gi, "")
     .replace(/<script\b[\s\S]*?<\/script>/gi, "")
     .replace(/<style\b[\s\S]*?<\/style>/gi, "")
+    .replace(/<link\b[^>]*>/gi, "")
     .replace(/<!--[\s\S]*?-->/g, "");
 
   const cleanHtml = body
@@ -358,13 +362,13 @@ function convertEjsToServerComponent(ejsSource, routePath, templateName, locals)
     .replace(/<%[\s\S]*?%>/g, "")
     .trim();
 
-  // Replace EJS output tags with known string locals or safe empty expression
+  // Replace EJS output tags with known string locals or empty string (never emit JSX comments inside HTML attributes)
   body = body.replace(/<%[-=]\s*([\s\S]*?)\s*%>/g, (_, expr) => {
     const trimmed = expr.trim();
     if (locals.has(trimmed)) {
       return locals.get(trimmed);
     }
-    return `{/* ejs: ${trimmed.replace(/\*\//g, "")} */ ""}`;
+    return "";
   });
   // Strip EJS control-flow scriptlets
   body = body.replace(/<%[\s\S]*?%>/g, "");

@@ -1000,4 +1000,51 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("consumes explicit </img> closing tags and handles EJS expressions inside HTML attributes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-r2n-v31-"));
+    const phase3 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs");
+    const phase4 = join(
+      PACKS_DIR,
+      "react-to-nextjs",
+      "transforms",
+      "phase4-optimize-and-parity.mjs",
+    );
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await mkdir(join(dir, "template"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "r2n-v31", version: "1.0.0", dependencies: { react: "^18.2.0" } }),
+      );
+      await writeFile(
+        join(dir, "server.js"),
+        `app.get("/integrations", (req, res) => { res.render("integrations"); });\n`,
+      );
+      await writeFile(
+        join(dir, "template", "integrations.ejs"),
+        `<html><body><a class="nav-link <%= active ? 'active' : '' %>" href="/integrations/<%= slug %>">All</a></body></html>`,
+      );
+      await writeFile(
+        join(dir, "src", "Banner.jsx"),
+        [
+          'import logo from "./logo.png";',
+          'export function Banner() { return <img src={logo} alt="Logo"></img>; }',
+        ].join("\n"),
+      );
+
+      expect((await runCommand("node", [phase3, dir], { cwd: dir })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase4, dir], { cwd: dir })).exitCode).toBe(0);
+
+      const intPage = await readFile(join(dir, "app", "integrations", "page.jsx"), "utf8");
+      expect(intPage).toContain('href="/integrations/"');
+      expect(intPage).not.toContain("{/* ejs:");
+
+      const banner = await readFile(join(dir, "src", "Banner.jsx"), "utf8");
+      expect(banner).toContain('<Image src={logo} alt="Logo" />');
+      expect(banner).not.toContain("</img>");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

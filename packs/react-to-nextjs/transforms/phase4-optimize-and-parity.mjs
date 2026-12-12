@@ -84,7 +84,13 @@ function findImgTags(source) {
       } else if (ch === "}" && braceDepth > 0) {
         braceDepth -= 1;
       } else if (ch === ">" && braceDepth === 0) {
-        tags.push({ start: idx, end: j + 1, raw: source.slice(idx, j + 1) });
+        let end = j + 1;
+        const afterClose = source.slice(end);
+        const closingMatch = /^\s*<\/img\s*>/i.exec(afterClose);
+        if (closingMatch) {
+          end += closingMatch[0].length;
+        }
+        tags.push({ start: idx, end, raw: source.slice(idx, j + 1) });
         break;
       }
       j += 1;
