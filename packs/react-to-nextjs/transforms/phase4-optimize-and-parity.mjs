@@ -55,10 +55,46 @@ const ssrRoutes = [];
 const csrRoutes = [];
 const authGuards = [];
 
-function upgradeImportedImgsToNextImage(source) {
-  if (/\b(?:function|class|const|let|var|import)\s+Image\b/.test(source) && !/from\s+["']next\/image["']/.test(source)) {
-    return source;
+function findImgTags(source) {
+  const tags = [];
+  let i = 0;
+  while (i < source.length) {
+    const idx = source.indexOf("<img", i);
+    if (idx === -1) break;
+    const nextCh = source[idx + 4];
+    if (!nextCh || !/[\s/>]/.test(nextCh)) {
+      i = idx + 4;
+      continue;
+    }
+    let j = idx + 4;
+    let braceDepth = 0;
+    let quote = null;
+    while (j < source.length) {
+      const ch = source[j];
+      if (quote) {
+        if (ch === "\\" && j + 1 < source.length) {
+          j += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch;
+      } else if (ch === "{") {
+        braceDepth += 1;
+      } else if (ch === "}" && braceDepth > 0) {
+        braceDepth -= 1;
+      } else if (ch === ">" && braceDepth === 0) {
+        tags.push({ start: idx, end: j + 1, raw: source.slice(idx, j + 1) });
+        break;
+      }
+      j += 1;
+    }
+    i = j + 1;
   }
+  return tags;
+}
+
+function upgradeImportedImgsToNextImage(source) {
   const rasterImports = new Set();
   for (const m of source.matchAll(
     /^\s*import\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+["'][^"']+\.(?:png|jpe?g|webp|gif|avif)["'];?/gm,
@@ -67,24 +103,49 @@ function upgradeImportedImgsToNextImage(source) {
   }
   if (rasterImports.size === 0) return source;
 
+  const hasImageConflict =
+    /\bImage\b/.test(source.replace(/import\s+Image\s+from\s+["']next\/image["'];?/g, ""));
+  const imgTag = hasImageConflict ? "NextImage" : "Image";
+  if (imgTag === "NextImage" && /\bNextImage\b/.test(source) && !/import\s+NextImage\s+from\s+["']next\/image["']/.test(source)) {
+    return source;
+  }
+
+  const tags = findImgTags(source);
+  if (tags.length === 0) return source;
+
   let changed = false;
-  let out = source.replace(
-    /<img\b([^>]*?)\bsrc=\{\s*(?:typeof\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*===\s*["']string["']\s*\?\s*\2\s*:\s*\2\?\.src|([A-Za-z_$][A-Za-z0-9_$]*))\s*\}([^>]*?)\/?>/gi,
-    (full, before, wrappedIdent, plainIdent, after) => {
-      const ident = wrappedIdent || plainIdent;
-      if (!ident || !rasterImports.has(ident)) return full;
+  let out = "";
+  let cursor = 0;
+  for (const tag of tags) {
+    out += source.slice(cursor, tag.start);
+    const inner = tag.raw.replace(/^<img\b/i, "").replace(/\/?>$/, "");
+    const srcMatch =
+      /\bsrc=\{\s*(?:typeof\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*===\s*["']string["']\s*\?\s*\1\s*:\s*\1\?\.src|([A-Za-z_$][A-Za-z0-9_$]*))\s*\}/.exec(
+        inner,
+      );
+    const ident = srcMatch?.[1] || srcMatch?.[2];
+    if (ident && rasterImports.has(ident)) {
       changed = true;
-      const attrs = `${before}src={${ident}}${after}`.trimEnd();
-      const hasAlt = /\balt=/.test(attrs);
-      return `<Image ${attrs.trimStart()}${hasAlt ? "" : ' alt=""'} />`;
-    },
-  );
-  if (!changed) return source;
-  if (!/from\s+["']next\/image["']/.test(out)) {
-    if (/^\s*["']use client["'];?\s*\n+/m.test(out)) {
-      out = out.replace(/^(\s*["']use client["'];?\s*\n+)/m, `$1import Image from "next/image";\n`);
+      const updatedAttrs = inner.replace(srcMatch[0], `src={${ident}}`).trimEnd();
+      const hasAlt = /\balt=/.test(updatedAttrs);
+      out += `<${imgTag} ${updatedAttrs.trimStart()}${hasAlt ? "" : ' alt=""'} />`;
     } else {
-      out = `import Image from "next/image";\n${out}`;
+      out += tag.raw;
+    }
+    cursor = tag.end;
+  }
+  out += source.slice(cursor);
+
+  if (!changed) return source;
+  const importRegex = new RegExp(`from\\s+["']next\\/image["']`);
+  if (!importRegex.test(out)) {
+    if (/^\s*["']use client["'];?\s*\n+/m.test(out)) {
+      out = out.replace(
+        /^(\s*["']use client["'];?\s*\n+)/m,
+        `$1import ${imgTag} from "next/image";\n`,
+      );
+    } else {
+      out = `import ${imgTag} from "next/image";\n${out}`;
     }
   }
   return out;

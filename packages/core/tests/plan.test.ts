@@ -920,4 +920,52 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("handles arrow functions inside <img> props and avoids Image identifier collisions", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-r2n-imgfix-"));
+    const phase4 = join(
+      PACKS_DIR,
+      "react-to-nextjs",
+      "transforms",
+      "phase4-optimize-and-parity.mjs",
+    );
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "r2n-imgfix",
+          version: "1.0.0",
+          dependencies: { react: "^18.2.0" },
+        }),
+      );
+      await writeFile(
+        join(dir, "src", "Logo.jsx"),
+        [
+          '"use client";',
+          'import { Dropdown, Image, Modal } from "semantic-ui-react";',
+          'import StackByLogo from "./logo.png";',
+          "export function Logo({ onGo }) {",
+          "  return (",
+          "    <img",
+          "      src={StackByLogo}",
+          '      onClick={() => onGo("/")}',
+          '      alt="Stackby Logo"',
+          "    />",
+          "  );",
+          "}",
+        ].join("\n"),
+      );
+
+      expect((await runCommand("node", [phase4, dir], { cwd: dir })).exitCode).toBe(0);
+
+      const logo = await readFile(join(dir, "src", "Logo.jsx"), "utf8");
+      expect(logo).toContain('import NextImage from "next/image";');
+      expect(logo).toContain("<NextImage");
+      expect(logo).toContain('onClick={() => onGo("/")}');
+      expect(logo).toContain('alt="Stackby Logo"');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
