@@ -225,14 +225,14 @@ for (const route of sortedRoutes) {
   let relFromPage = relative(targetDir, absTargetModule).replace(/\\/g, "/");
   if (!relFromPage.startsWith(".")) relFromPage = `./${relFromPage}`;
 
-  const importStmt = imp.isDefault
-    ? `import ${route.compName} from "${relFromPage}";`
-    : `import { ${route.compName} } from "${relFromPage}";`;
+  const dynamicLoader = imp.isDefault
+    ? `const ${route.compName} = dynamic(() => import("${relFromPage}"), { ssr: false });`
+    : `const ${route.compName} = dynamic(() => import("${relFromPage}").then((m) => m.${route.compName}), { ssr: false });`;
 
   await mkdir(targetDir, { recursive: true });
   await writeFile(
     targetFile,
-    `${importStmt}\n\nexport default function Page() {\n  return <${route.compName} />;\n}\n`,
+    `"use client";\n\nimport dynamic from "next/dynamic";\n\n${dynamicLoader}\n\nexport default function Page() {\n  return <${route.compName} />;\n}\n`,
     "utf8",
   );
 }

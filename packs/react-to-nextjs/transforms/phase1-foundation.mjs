@@ -1,5 +1,36 @@
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+
+const SKIP_DIRS = new Set([
+  "node_modules",
+  ".git",
+  "dist",
+  "build",
+  ".next",
+  ".newleaf",
+  "public",
+  "app",
+]);
+
+async function walkSourceFiles(dir) {
+  const files = [];
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return files;
+  }
+  for (const entry of entries) {
+    if (SKIP_DIRS.has(entry.name)) continue;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await walkSourceFiles(full)));
+    } else if (/\.(js|jsx|ts|tsx)$/.test(entry.name)) {
+      files.push(full);
+    }
+  }
+  return files;
+}
 
 async function exists(filePath) {
   try {
@@ -66,17 +97,44 @@ if (pkg && typeof pkg === "object") {
   }
 }
 
-// 2. Scaffold next.config.mjs (with images.unoptimized so existing <img> tags work out of the box)
+// 2. Scaffold next.config.mjs (with images.unoptimized and detected non-NEXT_PUBLIC_ env vars)
+const detectedEnvKeys = new Set();
+for (const srcFile of await walkSourceFiles(projectRoot)) {
+  const src = await readFile(srcFile, "utf8");
+  for (const m of src.matchAll(/\bprocess\.env\.([A-Z0-9_]+)\b/g)) {
+    const key = m[1];
+    if (
+      key &&
+      key !== "NODE_ENV" &&
+      !key.startsWith("NEXT_PUBLIC_") &&
+      !key.startsWith("REACT_APP_") &&
+      !key.startsWith("VITE_")
+    ) {
+      detectedEnvKeys.add(key);
+    }
+  }
+}
+
 const hasNextConfig =
   (await exists(join(projectRoot, "next.config.mjs"))) ||
   (await exists(join(projectRoot, "next.config.ts"))) ||
   (await exists(join(projectRoot, "next.config.js")));
 if (!hasNextConfig) {
+  const sortedEnvKeys = [...detectedEnvKeys].sort();
+  const envBlock =
+    sortedEnvKeys.length > 0
+      ? `\n  env: {\n${sortedEnvKeys.map((k) => `    ${k}: process.env.${k} ?? "",`).join("\n")}\n  },`
+      : "";
   await writeFile(
     join(projectRoot, "next.config.mjs"),
-    `/** @type {import("next").NextConfig} */\nconst nextConfig = {\n  // Preserves existing <img> behavior; remove once migrated to next/image\n  images: { unoptimized: true },\n};\n\nexport default nextConfig;\n`,
+    `/** @type {import("next").NextConfig} */\nconst nextConfig = {\n  // Preserves existing <img> behavior; remove once migrated to next/image\n  images: { unoptimized: true },${envBlock}\n};\n\nexport default nextConfig;\n`,
     "utf8",
   );
+}
+
+// Copy .env -> .env.local if .env exists and .env.local is missing
+if ((await exists(join(projectRoot, ".env"))) && !(await exists(join(projectRoot, ".env.local")))) {
+  await copyFile(join(projectRoot, ".env"), join(projectRoot, ".env.local"));
 }
 
 // 3. Align tsconfig.json for Next.js App Router if present

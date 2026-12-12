@@ -628,4 +628,60 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("forwards non-NEXT_PUBLIC_ env vars into next.config.mjs, copies .env, and uses ssr:false dynamic CSR pages", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-r2n-v26-"));
+    try {
+      await mkdir(join(dir, "src", "pages"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "r2n-v26",
+          version: "1.0.0",
+          dependencies: {
+            react: "^18.2.0",
+            "react-dom": "^18.2.0",
+            "react-router-dom": "^6.20.0",
+            "react-scripts": "5.0.1",
+          },
+        }),
+      );
+      await writeFile(
+        join(dir, ".env"),
+        "FILESTACK_API_KEY=test-key\nAPI_HOST=http://localhost:4000\n",
+      );
+      await writeFile(
+        join(dir, "src", "pages", "Login.jsx"),
+        "const key = process.env.FILESTACK_API_KEY;\nexport default function Login() { return <div>{key}</div>; }\n",
+      );
+      await writeFile(
+        join(dir, "src", "App.jsx"),
+        [
+          'import { BrowserRouter, Route, Routes } from "react-router-dom";',
+          'import Login from "./pages/Login";',
+          "export default function App() {",
+          '  return <BrowserRouter><Routes><Route path="/login" element={<Login />} /></Routes></BrowserRouter>;',
+          "}",
+        ].join("\n"),
+      );
+
+      const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+      const phase3 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs");
+      expect((await runCommand("node", [phase1, dir], { cwd: dir })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase3, dir], { cwd: dir })).exitCode).toBe(0);
+
+      const nextConfig = await readFile(join(dir, "next.config.mjs"), "utf8");
+      expect(nextConfig).toContain('FILESTACK_API_KEY: process.env.FILESTACK_API_KEY ?? ""');
+
+      const envLocal = await readFile(join(dir, ".env.local"), "utf8");
+      expect(envLocal).toContain("FILESTACK_API_KEY=test-key");
+
+      const loginPage = await readFile(join(dir, "app", "login", "page.jsx"), "utf8");
+      expect(loginPage).toContain('"use client";');
+      expect(loginPage).toContain('import dynamic from "next/dynamic";');
+      expect(loginPage).toContain("{ ssr: false }");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
