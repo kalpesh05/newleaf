@@ -1,0 +1,424 @@
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, relative, resolve } from "node:path";
+import ts from "typescript";
+import { z } from "zod";
+import type { LlmProvider } from "../llm/provider.js";
+import type { Logger } from "../logger.js";
+import type { RefactorTarget, UpgradeStep } from "../types.js";
+
+const CLIENT_SIGNALS =
+  /\b(?:useState|useEffect|useLayoutEffect|useRef|useContext|useReducer|useMemo|useCallback|useImperativeHandle|useTransition|useDeferredValue|useId|createContext|createRef|window\.|document\.|localStorage\.|sessionStorage\.|navigator\.)|extends\s+(?:React\.)?(?:Component|PureComponent)\b|\bon(?:Click|Change|Submit|KeyDown|KeyUp|MouseEnter|MouseLeave|Focus|Blur)=\s*\{/;
+
+const FORBIDDEN_WRITE_FILES = new Set([
+  "package.json",
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+]);
+
+const LlmRefactorOutputSchema = z.object({
+  files: z
+    .array(
+      z.object({
+        path: z.string().min(1),
+        content: z.string(),
+      }),
+    )
+    .min(1),
+});
+
+async function exists(filePath: string): Promise<boolean> {
+  try {
+    await access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isSafeRelativePath(projectRoot: string, relPath: string): boolean {
+  if (!relPath || relPath.startsWith("/") || relPath.startsWith("\\")) return false;
+  const normalized = relPath.replace(/\\/g, "/");
+  if (normalized.includes("..")) return false;
+  if (
+    normalized.startsWith(".git/") ||
+    normalized.startsWith(".newleaf/") ||
+    normalized.startsWith("node_modules/")
+  ) {
+    return false;
+  }
+  const base = basename(normalized);
+  if (FORBIDDEN_WRITE_FILES.has(base) || base.startsWith(".env")) return false;
+  const abs = resolve(projectRoot, normalized);
+  return abs.startsWith(resolve(projectRoot));
+}
+
+function getScriptKind(filePath: string): ts.ScriptKind {
+  if (filePath.endsWith(".tsx")) return ts.ScriptKind.TSX;
+  if (filePath.endsWith(".ts")) return ts.ScriptKind.TS;
+  if (filePath.endsWith(".jsx")) return ts.ScriptKind.JSX;
+  return ts.ScriptKind.JS;
+}
+
+function hasDefaultExportModifier(node: ts.Node): boolean {
+  if (!ts.canHaveModifiers(node)) return false;
+  const modifiers = ts.getModifiers(node);
+  if (!modifiers) return false;
+  return modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
+}
+
+function isTopLevelComponentStatement(
+  stmt: ts.Statement,
+): { name: string; isDefault: boolean } | null {
+  if (ts.isFunctionDeclaration(stmt) && stmt.name && /^[A-Z]/.test(stmt.name.text)) {
+    return { name: stmt.name.text, isDefault: hasDefaultExportModifier(stmt) };
+  }
+  if (ts.isVariableStatement(stmt)) {
+    for (const decl of stmt.declarationList.declarations) {
+      if (
+        ts.isIdentifier(decl.name) &&
+        /^[A-Z]/.test(decl.name.text) &&
+        decl.initializer &&
+        (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer))
+      ) {
+        return { name: decl.name.text, isDefault: false };
+      }
+    }
+  }
+  return null;
+}
+
+function stripUseClientDirective(source: string): string {
+  return source.replace(/^\s*["']use client["'];?\s*\r?\n+/m, "");
+}
+
+function ensureExportKeyword(stmtText: string): string {
+  const trimmed = stmtText.trimStart();
+  if (trimmed.startsWith("export ")) return stmtText;
+  const leading = stmtText.slice(0, stmtText.length - trimmed.length);
+  return `${leading}export ${trimmed}`;
+}
+
+export interface SplitFileResult {
+  changed: boolean;
+  writtenFiles: string[];
+}
+
+/**
+ * Deterministically splits a multi-component React file into a clean parent component
+ * (Server Component when it no longer uses client signals) and an extracted `.client`
+ * island module containing interactive subcomponents.
+ */
+export async function splitMultiComponentFile(
+  projectRoot: string,
+  relFile: string,
+  isNextTarget: boolean,
+): Promise<SplitFileResult> {
+  const normalizedRel = relFile.replace(/\\/g, "/");
+  if (/\.client\.(js|jsx|ts|tsx)$/i.test(normalizedRel)) {
+    return { changed: false, writtenFiles: [] };
+  }
+
+  const absFile = resolve(projectRoot, normalizedRel);
+  if (!(await exists(absFile))) {
+    return { changed: false, writtenFiles: [] };
+  }
+
+  const ext = extname(normalizedRel);
+  const baseNoExt = normalizedRel.slice(0, normalizedRel.length - ext.length);
+  const clientRel = `${baseNoExt}.client${ext}`;
+  const clientAbs = resolve(projectRoot, clientRel);
+  if (await exists(clientAbs)) {
+    return { changed: false, writtenFiles: [] };
+  }
+
+  const source = await readFile(absFile, "utf8");
+  const sf = ts.createSourceFile(
+    normalizedRel,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    getScriptKind(normalizedRel),
+  );
+
+  const importTexts: string[] = [];
+  const typeTexts: string[] = [];
+  const components: {
+    stmt: ts.Statement;
+    name: string;
+    isDefault: boolean;
+    text: string;
+    hasClientSignals: boolean;
+  }[] = [];
+
+  for (const stmt of sf.statements) {
+    if (ts.isImportDeclaration(stmt)) {
+      importTexts.push(source.slice(stmt.getStart(sf), stmt.getEnd()));
+      continue;
+    }
+    if (ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) {
+      typeTexts.push(source.slice(stmt.getStart(sf), stmt.getEnd()));
+      continue;
+    }
+    const compInfo = isTopLevelComponentStatement(stmt);
+    if (compInfo) {
+      const text = source.slice(stmt.getStart(sf), stmt.getEnd());
+      components.push({
+        stmt,
+        name: compInfo.name,
+        isDefault: compInfo.isDefault,
+        text,
+        hasClientSignals: CLIENT_SIGNALS.test(text),
+      });
+    }
+  }
+
+  if (components.length < 2) {
+    return { changed: false, writtenFiles: [] };
+  }
+
+  // Find default exported component (or last component) to keep in the parent file
+  let defaultExportName: string | undefined;
+  for (const stmt of sf.statements) {
+    if (ts.isExportAssignment(stmt) && ts.isIdentifier(stmt.expression)) {
+      defaultExportName = stmt.expression.text;
+    }
+  }
+
+  const primary =
+    components.find((c) => c.isDefault || c.name === defaultExportName) ??
+    components[components.length - 1];
+  if (!primary) return { changed: false, writtenFiles: [] };
+
+  const helpers = components.filter((c) => c.name !== primary.name);
+  const extractable = isNextTarget ? helpers.filter((c) => c.hasClientSignals) : helpers;
+
+  if (extractable.length === 0) {
+    return { changed: false, writtenFiles: [] };
+  }
+
+  const extractSet = new Set(extractable.map((c) => c.stmt));
+  const extractedNames = extractable.map((c) => c.name);
+
+  // Build parent file by removing extracted statements and adding import from ./<base>.client
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (const stmt of sf.statements) {
+    if (extractSet.has(stmt)) {
+      chunks.push(source.slice(cursor, stmt.getFullStart()));
+      cursor = stmt.getEnd();
+    }
+  }
+  chunks.push(source.slice(cursor));
+  let parentOut = chunks
+    .join("")
+    .replace(/\n{3,}/g, "\n\n")
+    .trimStart();
+
+  const clientImportSpec = `./${basename(baseNoExt)}.client`;
+  const clientImportLine = `import { ${extractedNames.join(", ")} } from "${clientImportSpec}";\n`;
+
+  // Insert client import after existing imports
+  const lastImport = [...sf.statements].filter((s) => ts.isImportDeclaration(s)).pop();
+  if (lastImport) {
+    const parentWithoutUseClient = stripUseClientDirective(parentOut);
+    const parentSf = ts.createSourceFile(
+      normalizedRel,
+      parentWithoutUseClient,
+      ts.ScriptTarget.Latest,
+      true,
+      getScriptKind(normalizedRel),
+    );
+    const parentLastImport = [...parentSf.statements]
+      .filter((s) => ts.isImportDeclaration(s))
+      .pop();
+    if (parentLastImport) {
+      const insertPos = parentLastImport.getEnd();
+      parentOut = `${parentWithoutUseClient.slice(0, insertPos)}\n${clientImportLine}${parentWithoutUseClient.slice(insertPos)}`;
+    } else {
+      parentOut = `${clientImportLine}\n${parentWithoutUseClient}`;
+    }
+  } else {
+    parentOut = `${clientImportLine}\n${stripUseClientDirective(parentOut)}`;
+  }
+
+  // Prune unused React hook imports from parent if they were only used by extracted components
+  parentOut = parentOut.replace(
+    /^(import\s+(?:React\s*,\s*)?\{)([^}]+)(\}\s+from\s+["']react["'];?)/gm,
+    (full, prefix: string, specifiersRaw: string, suffix: string) => {
+      const bodyWithoutImports = parentOut.replace(
+        /^\s*import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*$/gm,
+        "",
+      );
+      const kept = specifiersRaw
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => {
+          if (!s) return false;
+          const localName = (s.split(/\s+as\s+/)[1] ?? s).trim();
+          return new RegExp(`\\b${localName}\\b`).test(bodyWithoutImports);
+        });
+      if (kept.length === 0) {
+        return prefix.includes("React") ? `import React from "react";` : "";
+      }
+      return `${prefix} ${kept.join(", ")} ${suffix}`;
+    },
+  );
+
+  // Only keep "use client" on parent if parent body (excluding imports) still has client signals
+  const parentBodyWithoutImports = stripUseClientDirective(parentOut).replace(
+    /^\s*import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*$/gm,
+    "",
+  );
+  const parentStillNeedsClient = CLIENT_SIGNALS.test(parentBodyWithoutImports);
+  if (parentStillNeedsClient) {
+    if (!/^\s*["']use client["'];?/m.test(parentOut)) {
+      parentOut = `"use client";\n\n${parentOut}`;
+    }
+  } else {
+    parentOut = stripUseClientDirective(parentOut);
+  }
+
+  // Build extracted .client file
+  const clientHeader = extractable.some((c) => c.hasClientSignals) ? `"use client";\n\n` : "";
+  const clientBodyParts: string[] = [];
+  if (importTexts.length > 0) {
+    clientBodyParts.push(importTexts.join("\n"));
+  }
+  if (typeTexts.length > 0) {
+    clientBodyParts.push(typeTexts.join("\n\n"));
+  }
+  clientBodyParts.push(extractable.map((c) => ensureExportKeyword(c.text)).join("\n\n"));
+  const clientOut = `${clientHeader}${clientBodyParts.join("\n\n")}\n`;
+
+  await mkdir(dirname(clientAbs), { recursive: true });
+  await writeFile(clientAbs, clientOut, "utf8");
+  await writeFile(absFile, `${parentOut.trimEnd()}\n`, "utf8");
+
+  return {
+    changed: true,
+    writtenFiles: [normalizedRel, clientRel],
+  };
+}
+
+function extractJsonFromText(raw: string): string {
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
+  if (fenced?.[1]) return fenced[1].trim();
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start !== -1 && end > start) return raw.slice(start, end + 1);
+  return raw.trim();
+}
+
+export async function refactorTargetsWithLlm(options: {
+  projectRoot: string;
+  step: UpgradeStep;
+  targets: RefactorTarget[];
+  llm: LlmProvider;
+  logger?: Logger;
+}): Promise<string[]> {
+  const { projectRoot, step, targets, llm, logger } = options;
+  const changedFiles: string[] = [];
+  const maxTargets = targets.slice(0, 5);
+
+  for (const target of maxTargets) {
+    if (!isSafeRelativePath(projectRoot, target.file)) continue;
+    const absPath = resolve(projectRoot, target.file);
+    if (!(await exists(absPath))) continue;
+
+    const content = await readFile(absPath, "utf8");
+    const system = [
+      "You are a senior software architect performing an automated codebase upgrade.",
+      `Target upgrade: ${step.title} (${step.packId}: ${step.from} -> ${step.to}).`,
+      "Do NOT copy the file unchanged. Refactor and split long components/modules cleanly for the target framework.",
+      'Respond with strict JSON only: {"files":[{"path":"relative/path.tsx","content":"..."}]}',
+      "Only write relative paths inside the project. Never modify package.json or lockfiles.",
+    ].join("\n");
+
+    const userPrompt = [
+      `Refactor task: ${target.kind}`,
+      `Reason: ${target.reason}`,
+      target.suggestedOutputFiles?.length
+        ? `Suggested output files: ${target.suggestedOutputFiles.join(", ")}`
+        : "",
+      `Source file: ${target.file}`,
+      "```",
+      content,
+      "```",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    try {
+      const response = await llm.propose({
+        system,
+        messages: [{ role: "user", content: userPrompt }],
+        maxOutputTokens: 4096,
+      });
+      const jsonText = extractJsonFromText(response.text);
+      const parsed = LlmRefactorOutputSchema.safeParse(JSON.parse(jsonText));
+      if (!parsed.success) {
+        logger?.warn(`LLM refactor output invalid for ${target.file}: ${parsed.error.message}`);
+        continue;
+      }
+      for (const outFile of parsed.data.files) {
+        const relOut = outFile.path.replace(/\\/g, "/");
+        if (!isSafeRelativePath(projectRoot, relOut)) {
+          logger?.warn(`Rejected unsafe LLM refactor path: ${outFile.path}`);
+          continue;
+        }
+        const absOut = resolve(projectRoot, relOut);
+        await mkdir(dirname(absOut), { recursive: true });
+        await writeFile(absOut, outFile.content, "utf8");
+        changedFiles.push(relative(projectRoot, absOut).replace(/\\/g, "/"));
+      }
+    } catch (error) {
+      logger?.warn(
+        `LLM refactor skipped for ${target.file}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  return [...new Set(changedFiles)];
+}
+
+export async function applyRefactorTargets(options: {
+  projectRoot: string;
+  step: UpgradeStep;
+  llmProvider?: LlmProvider;
+  logger?: Logger;
+}): Promise<string[]> {
+  const { projectRoot, step, llmProvider, logger } = options;
+  const targets = step.refactorTargets ?? [];
+  if (targets.length === 0) return [];
+
+  const isNextTarget = step.packId.toLowerCase().includes("next");
+  const changedFiles: string[] = [];
+  const handledFiles = new Set<string>();
+
+  for (const target of targets) {
+    if (target.kind === "split-server-client" || target.kind === "split-long-component") {
+      const splitRes = await splitMultiComponentFile(projectRoot, target.file, isNextTarget);
+      if (splitRes.changed) {
+        changedFiles.push(...splitRes.writtenFiles);
+        handledFiles.add(target.file);
+      }
+    }
+  }
+
+  if (llmProvider) {
+    const remaining = targets.filter((t) => !handledFiles.has(t.file));
+    if (remaining.length > 0) {
+      const llmChanged = await refactorTargetsWithLlm({
+        projectRoot,
+        step,
+        targets: remaining,
+        llm: llmProvider,
+        ...(logger !== undefined ? { logger } : {}),
+      });
+      changedFiles.push(...llmChanged);
+    }
+  }
+
+  return [...new Set(changedFiles)];
+}

@@ -349,32 +349,23 @@ function convertEjsToServerComponent(ejsSource, routePath, templateName, locals)
     body = bodyMatch[1];
   }
 
-  // Strip scripts, styles, link tags, HTML comments, doctype/head wrappers
+  // Strip scripts, styles, HTML comments, doctype/head wrappers
   body = body
     .replace(/<!DOCTYPE[^>]*>/gi, "")
     .replace(/<script\b[\s\S]*?<\/script>/gi, "")
     .replace(/<style\b[\s\S]*?<\/style>/gi, "")
-    .replace(/<link\b[^>]*>/gi, "")
     .replace(/<!--[\s\S]*?-->/g, "");
 
-  const cleanHtml = body
+  // Replace EJS output tags with known string locals or empty string BEFORE stripping <link> tags (%> contains >)
+  body = body
     .replace(/<%[-=]\s*([\s\S]*?)\s*%>/g, (_, expr) => {
       const trimmed = expr.trim();
       return locals.has(trimmed) ? locals.get(trimmed) : "";
     })
     .replace(/<%[\s\S]*?%>/g, "")
-    .trim();
+    .replace(/<link\b[^>]*>/gi, "");
 
-  // Replace EJS output tags with known string locals or empty string (never emit JSX comments inside HTML attributes)
-  body = body.replace(/<%[-=]\s*([\s\S]*?)\s*%>/g, (_, expr) => {
-    const trimmed = expr.trim();
-    if (locals.has(trimmed)) {
-      return locals.get(trimmed);
-    }
-    return "";
-  });
-  // Strip EJS control-flow scriptlets
-  body = body.replace(/<%[\s\S]*?%>/g, "");
+  const cleanHtml = body.trim();
 
   // Convert HTML attributes & void tags to valid JSX
   body = body

@@ -1076,4 +1076,33 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("strips <link> tags containing EJS %> expressions cleanly", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-r2n-v33-"));
+    const phase3 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs");
+    try {
+      await mkdir(join(dir, "template"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "r2n-v33", version: "1.0.0", dependencies: { react: "^18.2.0" } }),
+      );
+      await writeFile(
+        join(dir, "server.js"),
+        `app.get("/tools/:slug", (req, res) => { res.render("utilityPage"); });\n`,
+      );
+      await writeFile(
+        join(dir, "template", "utilityPage.ejs"),
+        `<link rel="stylesheet" href="<%= manifest['utilities.css'] %>" />\n<div id="root"></div>`,
+      );
+
+      expect((await runCommand("node", [phase3, dir], { cwd: dir })).exitCode).toBe(0);
+
+      const page = await readFile(join(dir, "app", "tools", "[slug]", "page.jsx"), "utf8");
+      expect(page).not.toContain("stylesheet");
+      expect(page).not.toContain("manifest");
+      expect(page).toContain('<div id="root"></div>');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

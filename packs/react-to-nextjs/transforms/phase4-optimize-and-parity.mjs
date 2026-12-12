@@ -187,7 +187,7 @@ for (const file of files) {
     upgradedNextImages.push(rel);
   }
   const lineCount = content.split("\n").length;
-  if (!rel.startsWith("app/") && hasJsx && lineCount > 300) {
+  if (!rel.startsWith("app/") && hasJsx && lineCount >= 150) {
     const clientSignals = [
       ...new Set(
         [...content.matchAll(/\b(useState|useEffect|useRef|useContext|connect|window|document|localStorage)\b/g)].map(

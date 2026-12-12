@@ -56,6 +56,26 @@ export interface TransformRef {
   risk: Severity;
 }
 
+export type RefactorKind =
+  | "split-server-client"
+  | "split-long-component"
+  | "split-controller-service"
+  | "extract-query-hook"
+  | "extract-rtk-slice"
+  | "extract-tailwind-component"
+  | "modernize-react19"
+  | "next-image"
+  | "next-metadata"
+  | "server-data-fetch";
+
+export interface RefactorTarget {
+  file: string;
+  kind: RefactorKind;
+  lineCount: number;
+  reason: string;
+  suggestedOutputFiles?: string[];
+}
+
 export interface UpgradeStep {
   id: string;
   title: string;
@@ -68,6 +88,7 @@ export interface UpgradeStep {
   targetRationale: string;
   blockers: string[];
   dependsOn: string[];
+  refactorTargets?: RefactorTarget[];
 }
 
 export interface UpgradePlan {
@@ -75,6 +96,7 @@ export interface UpgradePlan {
   targets: string[];
   steps: UpgradeStep[];
   warnings: string[];
+  architectureInsights?: string[];
 }
 
 export interface VerifyFailure {

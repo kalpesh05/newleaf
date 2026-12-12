@@ -25,6 +25,7 @@ import {
   resetHard,
 } from "./git.js";
 import { loadApplyState, saveApplyState, type StepProgress } from "./state.js";
+import { applyRefactorTargets } from "./component-splitter.js";
 import { runTransform, updatePackageJsonDeps } from "./transforms.js";
 
 function slugify(input: string): string {
@@ -108,6 +109,7 @@ async function collectTextFiles(
 async function generateStepDryRunPreview(
   projectRoot: string,
   step: UpgradeStep,
+  llmProvider?: LlmProvider,
   logger?: Logger,
 ): Promise<string> {
   const tempRoot = await mkdtemp(join(tmpdir(), "newleaf-dryrun-"));
@@ -122,6 +124,14 @@ async function generateStepDryRunPreview(
     await updatePackageJsonDeps(tempRoot, step.dependencyChanges);
     for (const transform of step.transforms) {
       await runTransform(tempRoot, step, transform, logger);
+    }
+    if (step.refactorTargets && step.refactorTargets.length > 0) {
+      await applyRefactorTargets({
+        projectRoot: tempRoot,
+        step,
+        ...(llmProvider !== undefined ? { llmProvider } : {}),
+        ...(logger !== undefined ? { logger } : {}),
+      });
     }
 
     const after = new Map<string, string>();
@@ -182,7 +192,12 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
   const isResuming = existingProgress?.status === "in_progress";
 
   if (options.dryRun) {
-    const dryRunPreview = await generateStepDryRunPreview(root, step, options.logger);
+    const dryRunPreview = await generateStepDryRunPreview(
+      root,
+      step,
+      options.llmProvider,
+      options.logger,
+    );
     return {
       stepId: step.id,
       branch: branchName,
@@ -266,6 +281,29 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
     );
     if (sha) progress.commits.push(sha);
     progress.completedActions.push(actionKey);
+    await saveApplyState(root, state);
+  }
+
+  if (
+    step.refactorTargets &&
+    step.refactorTargets.length > 0 &&
+    !progress.completedActions.includes("refactor-targets")
+  ) {
+    const refactored = await applyRefactorTargets({
+      projectRoot: root,
+      step,
+      ...(options.llmProvider !== undefined ? { llmProvider: options.llmProvider } : {}),
+      ...(options.logger !== undefined ? { logger: options.logger } : {}),
+    });
+    if (refactored.length > 0) {
+      const sha = await commitAll(
+        root,
+        `newleaf(${step.id}): refactor ${String(refactored.length)} component(s) for ${step.packId}`,
+        options.logger,
+      );
+      if (sha) progress.commits.push(sha);
+    }
+    progress.completedActions.push("refactor-targets");
     await saveApplyState(root, state);
   }
 

@@ -5,11 +5,39 @@ import semver from "semver";
 import { z } from "zod";
 import { NewLeafError } from "../errors.js";
 import { loadPacksFromDirs, type LoadedPack } from "../pack/index.js";
-import { analyzeProjectArchitecture } from "../project/architecture.js";
+import {
+  analyzeProjectArchitecture,
+  type ProjectArchitectureSummary,
+} from "../project/architecture.js";
 import { runCommand } from "../run-command.js";
 import { runScan, type RunScanOptions } from "../scan/scan.js";
-import { SeveritySchema, type ScanResult, type UpgradePlan, type UpgradeStep } from "../types.js";
+import {
+  SeveritySchema,
+  type RefactorTarget,
+  type ScanResult,
+  type UpgradePlan,
+  type UpgradeStep,
+} from "../types.js";
 import { selectSafeTarget } from "./safe-target.js";
+
+export const RefactorTargetSchema = z.object({
+  file: z.string().min(1),
+  kind: z.enum([
+    "split-server-client",
+    "split-long-component",
+    "split-controller-service",
+    "extract-query-hook",
+    "extract-rtk-slice",
+    "extract-tailwind-component",
+    "modernize-react19",
+    "next-image",
+    "next-metadata",
+    "server-data-fetch",
+  ]),
+  lineCount: z.number().int().nonnegative(),
+  reason: z.string().min(1),
+  suggestedOutputFiles: z.array(z.string()).optional(),
+});
 
 export const UpgradeStepSchema = z.object({
   id: z.string().min(1),
@@ -37,6 +65,7 @@ export const UpgradeStepSchema = z.object({
   targetRationale: z.string().min(1),
   blockers: z.array(z.string()),
   dependsOn: z.array(z.string()),
+  refactorTargets: z.array(RefactorTargetSchema).optional(),
 });
 
 export const UpgradePlanSchema = z.object({
@@ -44,6 +73,7 @@ export const UpgradePlanSchema = z.object({
   targets: z.array(z.string()),
   steps: z.array(UpgradeStepSchema),
   warnings: z.array(z.string()),
+  architectureInsights: z.array(z.string()).optional(),
 });
 
 const SUBJECT_ALIASES: Record<string, string> = {
@@ -338,6 +368,181 @@ function buildAllPackageSteps(
   return { steps: ordered, warnings };
 }
 
+function suggestSplitOutputPath(file: string, suffix: string): string {
+  const dotIdx = file.lastIndexOf(".");
+  if (dotIdx === -1) return `${file}${suffix}`;
+  return `${file.slice(0, dotIdx)}${suffix}${file.slice(dotIdx)}`;
+}
+
+export function buildRefactorTargetsForTarget(
+  targetId: string,
+  arch: ProjectArchitectureSummary,
+): RefactorTarget[] {
+  const normalized = targetId.toLowerCase();
+  const targets: RefactorTarget[] = [];
+
+  for (const comp of arch.components) {
+    if (normalized.includes("next")) {
+      if (
+        comp.hasJsx &&
+        comp.clientSignals.length > 0 &&
+        (comp.isOversized || comp.hasMultipleComponents)
+      ) {
+        targets.push({
+          file: comp.file,
+          kind: "split-server-client",
+          lineCount: comp.lineCount,
+          reason: `Long/multi-component file (${String(comp.lineCount)} lines) with client signals (${comp.clientSignals.slice(0, 4).join(", ")}) — split into Server Component shell and Client island.`,
+          suggestedOutputFiles: [suggestSplitOutputPath(comp.file, ".client")],
+        });
+      } else if (comp.hasJsx && comp.isOversized) {
+        targets.push({
+          file: comp.file,
+          kind: "split-long-component",
+          lineCount: comp.lineCount,
+          reason: `Oversized JSX component (${String(comp.lineCount)} lines) — decompose into focused subcomponents.`,
+        });
+      }
+      if (comp.frameworkPatterns.includes("img-tag")) {
+        targets.push({
+          file: comp.file,
+          kind: "next-image",
+          lineCount: comp.lineCount,
+          reason: "Uses raw <img> tags — upgrade to next/image <Image /> for optimization.",
+        });
+      }
+      if (comp.frameworkPatterns.includes("react-helmet")) {
+        targets.push({
+          file: comp.file,
+          kind: "next-metadata",
+          lineCount: comp.lineCount,
+          reason: "Uses react-helmet — migrate to Next.js Metadata API.",
+        });
+      }
+      if (comp.dataFetchingSignals.includes("useEffect-fetch")) {
+        targets.push({
+          file: comp.file,
+          kind: "server-data-fetch",
+          lineCount: comp.lineCount,
+          reason:
+            "Fetches data inside useEffect — lift initial fetch into async Server Component where possible.",
+        });
+      }
+      continue;
+    }
+
+    if (normalized.includes("express-to-nestjs")) {
+      if (comp.frameworkPatterns.includes("express-routes") && comp.isOversized) {
+        targets.push({
+          file: comp.file,
+          kind: "split-controller-service",
+          lineCount: comp.lineCount,
+          reason: `Long Express route module (${String(comp.lineCount)} lines) — split into NestJS Controller, Service, and DTOs.`,
+        });
+      }
+      continue;
+    }
+
+    if (normalized.includes("fetch-to-tanstack-query") || normalized === "query") {
+      if (
+        comp.dataFetchingSignals.includes("useEffect-fetch") ||
+        (comp.hasJsx &&
+          (comp.dataFetchingSignals.includes("fetch") ||
+            comp.dataFetchingSignals.includes("axios")))
+      ) {
+        targets.push({
+          file: comp.file,
+          kind: "extract-query-hook",
+          lineCount: comp.lineCount,
+          reason:
+            "Imperative fetch/axios in component — extract into a typed useQuery/useMutation hook.",
+        });
+      }
+      continue;
+    }
+
+    if (normalized.includes("redux-to-rtk") || normalized === "state") {
+      if (comp.dataFetchingSignals.includes("redux") && comp.isOversized) {
+        targets.push({
+          file: comp.file,
+          kind: "extract-rtk-slice",
+          lineCount: comp.lineCount,
+          reason: `Long Redux-connected module (${String(comp.lineCount)} lines) — migrate to RTK slices/hooks.`,
+        });
+      }
+      continue;
+    }
+
+    if (normalized.includes("css-in-js-to-tailwind") || normalized === "tailwind") {
+      if (comp.frameworkPatterns.includes("styled-components") && comp.isOversized) {
+        targets.push({
+          file: comp.file,
+          kind: "extract-tailwind-component",
+          lineCount: comp.lineCount,
+          reason: `Long styled-components module (${String(comp.lineCount)} lines) — convert to Tailwind utility components.`,
+        });
+      }
+      continue;
+    }
+
+    if (normalized.includes("react")) {
+      if (
+        comp.frameworkPatterns.includes("forwardRef") ||
+        comp.frameworkPatterns.includes("class-component")
+      ) {
+        targets.push({
+          file: comp.file,
+          kind: "modernize-react19",
+          lineCount: comp.lineCount,
+          reason: `Uses ${comp.frameworkPatterns.filter((p) => p === "forwardRef" || p === "class-component").join(", ")} — modernize for React 18/19.`,
+        });
+      } else if (comp.hasJsx && comp.isOversized) {
+        targets.push({
+          file: comp.file,
+          kind: "split-long-component",
+          lineCount: comp.lineCount,
+          reason: `Oversized React component (${String(comp.lineCount)} lines) — split into modular subcomponents.`,
+        });
+      }
+      continue;
+    }
+
+    if (comp.splitCandidate) {
+      targets.push({
+        file: comp.file,
+        kind: "split-long-component",
+        lineCount: comp.lineCount,
+        reason: `Long/multi-component file (${String(comp.lineCount)} lines) — split into smaller modules.`,
+      });
+    }
+  }
+
+  return targets;
+}
+
+function buildArchitectureInsights(arch: ProjectArchitectureSummary): string[] {
+  const insights: string[] = [];
+  if (arch.components.length > 0) {
+    const jsxCount = arch.components.filter((c) => c.hasJsx).length;
+    const oversized = arch.components.filter((c) => c.isOversized);
+    const splitCandidates = arch.components.filter((c) => c.splitCandidate);
+    insights.push(
+      `Analyzed ${String(arch.components.length)} source module(s) (${String(jsxCount)} JSX component file(s), ${String(oversized.length)} oversized >=150 lines, ${String(splitCandidates.length)} split candidate(s)).`,
+    );
+  }
+  if (arch.ssrRoutes.length > 0 || arch.csrRoutes.length > 0) {
+    insights.push(
+      `Routes: ${String(arch.ssrRoutes.length)} SSR route(s), ${String(arch.csrRoutes.length)} CSR route(s).`,
+    );
+  }
+  if (arch.authGuards.length > 0) {
+    insights.push(
+      `Auth guards/redirects: ${String(arch.authGuards.length)} pattern(s) (${[...new Set(arch.authGuards.map((g) => g.kind))].join(", ")}).`,
+    );
+  }
+  return insights;
+}
+
 export interface RunPlanOptions {
   projectRoot: string;
   targets?: string[];
@@ -377,6 +582,8 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
   const steps: UpgradeStep[] = [];
   const warnings: string[] = [...scan.warnings];
   const targets = options.targets ?? [];
+  const arch = await analyzeProjectArchitecture(root);
+  const architectureInsights = buildArchitectureInsights(arch);
 
   for (const rawInputTarget of targets) {
     const rawTarget = TARGET_ALIASES[rawInputTarget] ?? rawInputTarget;
@@ -388,7 +595,6 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
         warnings.push(`Pack "${migrationPack.manifest.id}" has status "draft" (unverified).`);
       }
       const { blockers, dependencyChanges } = evaluatePackBlockers(migrationPack, scan);
-      const arch = await analyzeProjectArchitecture(root);
       if (arch.entryPoints.length > 0) {
         warnings.push(`Detected entrypoints: ${arch.entryPoints.join(", ")}.`);
       }
@@ -407,11 +613,15 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
           `Client code reads non-NEXT_PUBLIC_ env vars (${arch.clientEnvVars.slice(0, 8).join(", ")}) — expose via NEXT_PUBLIC_ or next.config.mjs env.`,
         );
       }
+      const refactorTargets = buildRefactorTargetsForTarget(migrationPack.manifest.id, arch);
       const phases = migrationPack.manifest.phases;
 
       if (phases && phases.length > 0) {
         let prevPhaseStepId: string | undefined;
-        for (const phase of phases) {
+        for (let phaseIdx = 0; phaseIdx < phases.length; phaseIdx += 1) {
+          const phase = phases[phaseIdx];
+          if (!phase) continue;
+          const isLastPhase = phaseIdx === phases.length - 1;
           const stepId = `s${String(steps.length + 1)}`;
           const phaseTransforms = migrationPack.manifest.transforms.filter((t) =>
             phase.transformIds.includes(t.id),
@@ -437,6 +647,7 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
               `Migration phase "${phase.title}" of ${migrationPack.manifest.id} (${migrationPack.manifest.status}).`,
             blockers: prevPhaseStepId ? [] : blockers,
             dependsOn: prevPhaseStepId ? [prevPhaseStepId] : [],
+            ...(isLastPhase && refactorTargets.length > 0 ? { refactorTargets } : {}),
           });
           prevPhaseStepId = stepId;
         }
@@ -463,6 +674,7 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
         targetRationale: `Migration pack ${migrationPack.manifest.id} (${migrationPack.manifest.status}) selected for target "${rawTarget}".`,
         blockers,
         dependsOn: [],
+        ...(refactorTargets.length > 0 ? { refactorTargets } : {}),
       });
       continue;
     }
@@ -484,8 +696,12 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
       });
     }
 
+    const stepRefactorTargets = buildRefactorTargetsForTarget(rawTarget, arch);
     let prevStepId: string | undefined;
-    for (const pack of chain) {
+    for (let chainIdx = 0; chainIdx < chain.length; chainIdx += 1) {
+      const pack = chain[chainIdx];
+      if (!pack) continue;
+      const isLastInChain = chainIdx === chain.length - 1;
       if (pack.manifest.status === "draft") {
         warnings.push(`Pack "${pack.manifest.id}" has status "draft" (unverified).`);
       }
@@ -510,6 +726,9 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
         targetRationale: `Pack ${pack.manifest.id} (${pack.manifest.status}) selected for ${subject} hop toward ${targetVersion}.`,
         blockers,
         dependsOn: prevStepId ? [prevStepId] : [],
+        ...(isLastInChain && stepRefactorTargets.length > 0
+          ? { refactorTargets: stepRefactorTargets }
+          : {}),
       });
       prevStepId = stepId;
     }
@@ -540,6 +759,7 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
     targets: options.all ? [...targets, "--all"] : targets,
     steps,
     warnings,
+    ...(architectureInsights.length > 0 ? { architectureInsights } : {}),
   };
   UpgradePlanSchema.parse(plan);
 
@@ -569,6 +789,22 @@ export function renderPlanTerminal(plan: UpgradePlan): string {
     }
     for (const blocker of step.blockers) {
       lines.push(`       BLOCKER: ${blocker}`);
+    }
+    if (step.refactorTargets && step.refactorTargets.length > 0) {
+      lines.push(`       Refactor Targets (${String(step.refactorTargets.length)}):`);
+      for (const rt of step.refactorTargets.slice(0, 10)) {
+        lines.push(
+          `         - [${rt.kind}] ${rt.file} (${String(rt.lineCount)} lines): ${rt.reason}`,
+        );
+      }
+    }
+  }
+
+  if (plan.architectureInsights && plan.architectureInsights.length > 0) {
+    lines.push("");
+    lines.push("Architecture Insights:");
+    for (const insight of plan.architectureInsights) {
+      lines.push(`  * ${insight}`);
     }
   }
 
