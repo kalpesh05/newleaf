@@ -781,4 +781,51 @@ describe("planner", () => {
       await rm(dirCustom, { recursive: true, force: true });
     }
   });
+
+  it("rewrites react-router-dom hooks and Navigate to app/_newleaf-router backed by next/navigation", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-r2n-m2-"));
+    const phase3 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs");
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "r2n-m2",
+          version: "1.0.0",
+          dependencies: { react: "^18.2.0", "react-router-dom": "^6.20.0" },
+        }),
+      );
+      await writeFile(
+        join(dir, "src", "NavWidget.jsx"),
+        [
+          'import { Link, useNavigate, useLocation, useParams, Navigate } from "react-router-dom";',
+          "export function NavWidget() {",
+          "  const navigate = useNavigate();",
+          "  const loc = useLocation();",
+          "  const params = useParams();",
+          '  if (!params.id) return <Navigate to="/login" replace />;',
+          '  return <Link to="/dashboard">{loc.pathname}</Link>;',
+          "}",
+        ].join("\n"),
+      );
+
+      expect((await runCommand("node", [phase3, dir], { cwd: dir })).exitCode).toBe(0);
+
+      const widget = await readFile(join(dir, "src", "NavWidget.jsx"), "utf8");
+      expect(widget).toContain('import Link from "next/link";');
+      expect(widget).toContain(
+        'import { useNavigate, useLocation, useParams, Navigate } from "../app/_newleaf-router";',
+      );
+      expect(widget).toContain('<Link href="/dashboard">');
+      expect(widget).not.toContain('from "react-router-dom"');
+
+      const compat = await readFile(join(dir, "app", "_newleaf-router.js"), "utf8");
+      expect(compat).toContain('from "next/navigation"');
+      expect(compat).toContain("export function useNavigate()");
+      expect(compat).toContain("export function useLocation()");
+      expect(compat).toContain("export function Navigate(");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

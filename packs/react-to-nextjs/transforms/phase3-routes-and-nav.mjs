@@ -113,16 +113,50 @@ function routePathToAppDir(routePath, dynamicSlugByParent) {
   return outSegs.join("/");
 }
 
-function rewriteRouterLinks(source) {
+const ROUTER_COMPAT_SPECIFIERS = new Set(["useNavigate", "useLocation", "useParams", "Navigate"]);
+
+function rewriteRouterLinks(source, compatImportPath) {
   let out = source;
+  let usedCompat = false;
   if (/from\s+["']react-router-dom["']/.test(out)) {
     out = out.replace(
-      /import\s*\{\s*Link\s*\}\s*from\s*["']react-router-dom["'];?/g,
-      'import Link from "next/link";',
+      /import\s*\{([^}]+)\}\s*from\s*["']react-router-dom["'];?/g,
+      (full, specList) => {
+        const parts = specList
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        let hasLink = false;
+        const compatParts = [];
+        const remainingParts = [];
+        for (const p of parts) {
+          const baseName = p.split(/\s+as\s+/)[0].trim();
+          if (baseName === "Link" && p === "Link") {
+            hasLink = true;
+          } else if (ROUTER_COMPAT_SPECIFIERS.has(baseName)) {
+            compatParts.push(p);
+          } else {
+            remainingParts.push(p);
+          }
+        }
+        if (!hasLink && compatParts.length === 0) return full;
+        const lines = [];
+        if (hasLink) lines.push('import Link from "next/link";');
+        if (compatParts.length > 0) {
+          usedCompat = true;
+          lines.push(`import { ${compatParts.join(", ")} } from "${compatImportPath}";`);
+        }
+        if (remainingParts.length > 0) {
+          lines.push(`import { ${remainingParts.join(", ")} } from "react-router-dom";`);
+        }
+        return lines.join("\n");
+      },
     );
-    out = out.replace(/<Link(\s+[^>]*?)\bto=/g, "<Link$1href=");
+    if (/import\s+Link\s+from\s+["']next\/link["'];/.test(out)) {
+      out = out.replace(/<Link(\s+[^>]*?)\bto=/g, "<Link$1href=");
+    }
   }
-  return out;
+  return { out, usedCompat };
 }
 
 function rewriteImportedImages(source) {
@@ -151,10 +185,17 @@ const pageExt = isTs ? "tsx" : "jsx";
 const files = await walk(projectRoot);
 const discoveredRoutes = [];
 const discoveredSsrRoutes = [];
+let needsRouterCompat = false;
+const compatFileRel = isTs ? "app/_newleaf-router.ts" : "app/_newleaf-router.js";
+const compatAbsNoExt = join(projectRoot, compatFileRel.replace(/\.(ts|js)$/, ""));
 
 for (const file of files) {
   const original = await readFile(file, "utf8");
-  const updated = rewriteImportedImages(rewriteRouterLinks(original));
+  let relToCompat = relative(dirname(file), compatAbsNoExt).replace(/\\/g, "/");
+  if (!relToCompat.startsWith(".")) relToCompat = `./${relToCompat}`;
+  const linkRes = rewriteRouterLinks(original, relToCompat);
+  if (linkRes.usedCompat) needsRouterCompat = true;
+  const updated = rewriteImportedImages(linkRes.out);
   if (updated !== original) {
     await writeFile(file, updated, "utf8");
   }
@@ -418,6 +459,14 @@ for (const file of files) {
 }
 const mwTs = join(projectRoot, "middleware.ts");
 const mwJs = join(projectRoot, "middleware.js");
+if (needsRouterCompat) {
+  const compatTarget = join(projectRoot, compatFileRel);
+  const compatCode = isTs
+    ? `"use client";\n\nimport { useEffect } from "react";\nimport { useParams as useNextParams, usePathname, useRouter, useSearchParams } from "next/navigation";\n\nexport function useNavigate() {\n  const router = useRouter();\n  return (to: string | number, options?: { replace?: boolean }) => {\n    if (typeof to === "number") {\n      if (to < 0) router.back();\n      else router.forward();\n      return;\n    }\n    if (options?.replace) router.replace(to);\n    else router.push(to);\n  };\n}\n\nexport function useLocation() {\n  const pathname = usePathname() || "/";\n  const searchParams = useSearchParams();\n  const qs = searchParams?.toString();\n  return {\n    pathname,\n    search: qs ? \`?\${qs}\` : "",\n    hash: typeof window !== "undefined" ? window.location.hash : "",\n    state: null,\n    key: "default",\n  };\n}\n\nexport function useParams() {\n  return useNextParams() || {};\n}\n\nexport function Navigate({ to, replace }: { to: string; replace?: boolean }) {\n  const router = useRouter();\n  useEffect(() => {\n    if (replace) router.replace(to);\n    else router.push(to);\n  }, [router, to, replace]);\n  return null;\n}\n`
+    : `"use client";\n\nimport { useEffect } from "react";\nimport { useParams as useNextParams, usePathname, useRouter, useSearchParams } from "next/navigation";\n\nexport function useNavigate() {\n  const router = useRouter();\n  return (to, options) => {\n    if (typeof to === "number") {\n      if (to < 0) router.back();\n      else router.forward();\n      return;\n    }\n    if (options?.replace) router.replace(to);\n    else router.push(to);\n  };\n}\n\nexport function useLocation() {\n  const pathname = usePathname() || "/";\n  const searchParams = useSearchParams();\n  const qs = searchParams?.toString();\n  return {\n    pathname,\n    search: qs ? \`?\${qs}\` : "",\n    hash: typeof window !== "undefined" ? window.location.hash : "",\n    state: null,\n    key: "default",\n  };\n}\n\nexport function useParams() {\n  return useNextParams() || {};\n}\n\nexport function Navigate({ to, replace }) {\n  const router = useRouter();\n  useEffect(() => {\n    if (replace) router.replace(to);\n    else router.push(to);\n  }, [router, to, replace]);\n  return null;\n}\n`;
+  await mkdir(join(projectRoot, "app"), { recursive: true });
+  await writeFile(compatTarget, compatCode, "utf8");
+}
 if (detectedGuards.length > 0 && !(await exists(mwTs)) && !(await exists(mwJs))) {
   const mwExt = isTs ? "ts" : "js";
   const reqType = isTs ? ": NextRequest" : "";
