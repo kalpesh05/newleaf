@@ -202,13 +202,16 @@ for (const file of files) {
 
   // Detect Express/EJS SSR routes (excluding catch-all '*')
   if (original.includes("res.render(")) {
+    const viewsDirMatch = /\.set\(\s*["']views["']\s*,\s*[^"']*["']([^"']+)["']/.exec(original);
+    const customViewsDir = viewsDirMatch?.[1];
     const ssrRegex =
-      /\.(?:get|all)\(\s*["']([^"']+)["'][\s\S]{0,400}?res\.render\(\s*["']([^"']+)["']/g;
+      /\.(?:get|all)\(\s*["']([^"']+)["'][\s\S]{0,400}?res\.render\(\s*["']([^"']+)["'](?:\s*,\s*(\{[^}]{0,400}\}))?/g;
     for (const m of original.matchAll(ssrRegex)) {
       const routePath = m[1];
       const template = m[2];
+      const localsRaw = m[3] ?? "";
       if (routePath && template && !routePath.includes("*")) {
-        discoveredSsrRoutes.push({ routePath, template });
+        discoveredSsrRoutes.push({ routePath, template, customViewsDir, localsRaw });
       }
     }
   }
@@ -278,7 +281,110 @@ for (const route of sortedRoutes) {
   );
 }
 
-// Scaffold Server Component stubs for Express/EJS SSR routes not already covered by CSR pages
+function parseSimpleLocals(localsRaw) {
+  const locals = new Map();
+  if (!localsRaw) return locals;
+  for (const m of localsRaw.matchAll(/([A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*["']([^"']*)["']/g)) {
+    if (m[1]) locals.set(m[1], m[2] ?? "");
+  }
+  return locals;
+}
+
+function inlineStyleToJsx(styleStr) {
+  const entries = [];
+  for (const decl of styleStr.split(";")) {
+    const idx = decl.indexOf(":");
+    if (idx === -1) continue;
+    const rawProp = decl.slice(0, idx).trim();
+    const rawVal = decl.slice(idx + 1).trim();
+    if (!rawProp || !rawVal) continue;
+    const camelProp = rawProp.replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+    entries.push(`${JSON.stringify(camelProp)}: ${JSON.stringify(rawVal)}`);
+  }
+  return entries.length > 0 ? `style={{ ${entries.join(", ")} }}` : "";
+}
+
+function convertEjsToServerComponent(ejsSource, routePath, templateName, locals) {
+  const titleMatch = /<title>([\s\S]*?)<\/title>/i.exec(ejsSource);
+  const rawTitle = titleMatch?.[1]?.replace(/<%[\s\S]*?%>/g, "").trim();
+  const descMatch = /<meta\s+name=["']description["']\s+content=["']([^"']*)["']/i.exec(ejsSource);
+  const rawDesc = descMatch?.[1]?.replace(/<%[\s\S]*?%>/g, "").trim();
+
+  let body = ejsSource;
+  const mainMatch = /<main\b[^>]*>[\s\S]*?<\/main>/i.exec(body);
+  const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(body);
+  if (mainMatch) {
+    body = mainMatch[0];
+  } else if (bodyMatch?.[1]) {
+    body = bodyMatch[1];
+  }
+
+  // Strip scripts, styles, HTML comments, doctype/head wrappers
+  body = body
+    .replace(/<!DOCTYPE[^>]*>/gi, "")
+    .replace(/<script\b[\s\S]*?<\/script>/gi, "")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "");
+
+  // Replace EJS output tags with known string locals or safe empty expression
+  body = body.replace(/<%[-=]\s*([\s\S]*?)\s*%>/g, (_, expr) => {
+    const trimmed = expr.trim();
+    if (locals.has(trimmed)) {
+      return locals.get(trimmed);
+    }
+    return `{/* ejs: ${trimmed.replace(/\*\//g, "")} */ ""}`;
+  });
+  // Strip EJS control-flow scriptlets
+  body = body.replace(/<%[\s\S]*?%>/g, "");
+
+  // Convert HTML attributes & void tags to valid JSX
+  body = body
+    .replace(/\bclass=/g, "className=")
+    .replace(/\bfor=/g, "htmlFor=")
+    .replace(/\btabindex=/gi, "tabIndex=")
+    .replace(/\bcolspan=/gi, "colSpan=")
+    .replace(/\browspan=/gi, "rowSpan=")
+    .replace(/\bstyle="([^"]*)"/gi, (_, s) => inlineStyleToJsx(s))
+    .replace(/\bstyle='([^']*)'/gi, (_, s) => inlineStyleToJsx(s))
+    .replace(/<(img|br|hr|input|meta|link)\b([^>]*?)(?<!\/)>/gi, "<$1$2 />")
+    .trim();
+
+  if (!body) {
+    body = `<main><h1>${routePath}</h1></main>`;
+  } else if (!/^<(?:main|div|section|article|header|footer)\b/i.test(body)) {
+    body = `<main>\n${body}\n</main>`;
+  } else {
+    body = `<>\n${body}\n</>`;
+  }
+
+  const metaFields = [];
+  if (rawTitle) metaFields.push(`  title: ${JSON.stringify(rawTitle)},`);
+  if (rawDesc) metaFields.push(`  description: ${JSON.stringify(rawDesc)},`);
+  const metaBlock =
+    metaFields.length > 0 ? `\nexport const metadata = {\n${metaFields.join("\n")}\n};\n` : "";
+
+  return `// Server Component migrated from Express/EJS template "${templateName}" (${routePath})${metaBlock}\nexport default function SsrRoutePage() {\n  return (\n    ${body}\n  );\n}\n`;
+}
+
+async function resolveEjsTemplate(projectRoot, templateName, customViewsDir) {
+  const tplRel = templateName.endsWith(".ejs") ? templateName : `${templateName}.ejs`;
+  const candidates = [
+    ...(customViewsDir ? [join(projectRoot, customViewsDir, tplRel)] : []),
+    join(projectRoot, "views", tplRel),
+    join(projectRoot, "template", tplRel),
+    join(projectRoot, "templates", tplRel),
+    join(projectRoot, "src", "views", tplRel),
+    join(projectRoot, tplRel),
+  ];
+  for (const cand of candidates) {
+    if (await exists(cand)) {
+      return await readFile(cand, "utf8");
+    }
+  }
+  return undefined;
+}
+
+// Convert Express/EJS SSR routes into Next.js Server Components
 for (const ssr of discoveredSsrRoutes) {
   const subDir = routePathToAppDir(ssr.routePath, dynamicSlugByParent);
   if (subDir === null) continue;
@@ -287,11 +393,12 @@ for (const ssr of discoveredSsrRoutes) {
     continue;
   }
   await mkdir(targetDir, { recursive: true });
-  await writeFile(
-    join(targetDir, `page.${pageExt}`),
-    `// Server Component stub migrated from Express SSR template "${ssr.template}"\nexport default function SsrRoutePage() {\n  return (\n    <main>\n      <h1>Migrated SSR Route (${ssr.routePath})</h1>\n      <p>Convert EJS template "${ssr.template}" into this Next.js Server Component.</p>\n    </main>\n  );\n}\n`,
-    "utf8",
-  );
+  const ejsSource = await resolveEjsTemplate(projectRoot, ssr.template, ssr.customViewsDir);
+  const locals = parseSimpleLocals(ssr.localsRaw);
+  const pageCode = ejsSource
+    ? convertEjsToServerComponent(ejsSource, ssr.routePath, ssr.template, locals)
+    : `// Server Component stub migrated from Express SSR template "${ssr.template}"\nexport default function SsrRoutePage() {\n  return (\n    <main>\n      <h1>Migrated SSR Route (${ssr.routePath})</h1>\n      <p>Convert EJS template "${ssr.template}" into this Next.js Server Component.</p>\n    </main>\n  );\n}\n`;
+  await writeFile(join(targetDir, `page.${pageExt}`), pageCode, "utf8");
 }
 
 // Fallback root page if root app/page.* is still missing

@@ -828,4 +828,46 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("converts Express EJS templates into Next.js Server Components with metadata and JSX", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-r2n-m3-"));
+    const phase3 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs");
+    try {
+      await mkdir(join(dir, "template"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "r2n-m3", version: "1.0.0", dependencies: { react: "^18.2.0" } }),
+      );
+      await writeFile(
+        join(dir, "server.js"),
+        `app.get("/about", (req, res) => { res.render("about", { headline: "About Us" }); });\n`,
+      );
+      await writeFile(
+        join(dir, "template", "about.ejs"),
+        [
+          "<!DOCTYPE html><html><head>",
+          "<title>About Page</title>",
+          '<meta name="description" content="Learn more">',
+          "</head><body>",
+          '<div class="hero" style="color: red; font-size: 16px">',
+          "<h1><%= headline %></h1>",
+          '<img src="/hero.png" alt="Hero">',
+          "</div>",
+          "</body></html>",
+        ].join("\n"),
+      );
+
+      expect((await runCommand("node", [phase3, dir], { cwd: dir })).exitCode).toBe(0);
+
+      const aboutPage = await readFile(join(dir, "app", "about", "page.jsx"), "utf8");
+      expect(aboutPage).toContain('title: "About Page"');
+      expect(aboutPage).toContain('description: "Learn more"');
+      expect(aboutPage).toContain('className="hero"');
+      expect(aboutPage).toContain('style={{ "color": "red", "fontSize": "16px" }}');
+      expect(aboutPage).toContain("<h1>About Us</h1>");
+      expect(aboutPage).toContain('<img src="/hero.png" alt="Hero" />');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
