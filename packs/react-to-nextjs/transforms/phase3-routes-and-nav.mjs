@@ -125,6 +125,23 @@ function rewriteRouterLinks(source) {
   return out;
 }
 
+function rewriteImportedImages(source) {
+  const imageImports = new Set();
+  for (const m of source.matchAll(
+    /^\s*import\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+["'][^"']+\.(?:png|jpe?g|svg|webp|gif|avif|ico)["'];?/gm,
+  )) {
+    if (m[1]) imageImports.add(m[1]);
+  }
+  if (imageImports.size === 0) return source;
+  return source.replace(
+    /(<img\b[^>]*?\bsrc=\{)\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(\})/gi,
+    (full, prefix, ident, suffix) => {
+      if (!imageImports.has(ident)) return full;
+      return `${prefix}typeof ${ident} === "string" ? ${ident} : ${ident}?.src${suffix}`;
+    },
+  );
+}
+
 const projectRoot = resolve(process.argv[2] ?? process.cwd());
 const isTs =
   (await exists(join(projectRoot, "tsconfig.json"))) ||
@@ -137,7 +154,7 @@ const discoveredSsrRoutes = [];
 
 for (const file of files) {
   const original = await readFile(file, "utf8");
-  const updated = rewriteRouterLinks(original);
+  const updated = rewriteImportedImages(rewriteRouterLinks(original));
   if (updated !== original) {
     await writeFile(file, updated, "utf8");
   }
@@ -241,7 +258,32 @@ const rootPageTsx = join(projectRoot, "app", "page.tsx");
 const rootPageJsx = join(projectRoot, "app", "page.jsx");
 if (!(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
   let rootCreated = false;
-  for (const appRel of [
+
+  // Root redirect first: <Redirect from="/" to="/..." /> or <Route path="/" element={<Navigate to="/..." />} />
+  for (const file of files) {
+    const src = await readFile(file, "utf8");
+    const v5Match = /<(?:Redirect|Navigate)\b[^>]*\bfrom=["']\/["'][^>]*\bto=["']([^"']+)["']/.exec(
+      src,
+    );
+    const v6Match =
+      /<Route\b[^>]*\bpath=["']\/["'][^>]*\belement=\{<(?:Navigate|Redirect)\b[^>]*\bto=["']([^"']+)["']/.exec(
+        src,
+      );
+    const targetTo = v5Match?.[1] ?? v6Match?.[1];
+    if (targetTo) {
+      await mkdir(join(projectRoot, "app"), { recursive: true });
+      await writeFile(
+        join(projectRoot, "app", `page.${pageExt}`),
+        `import { redirect } from "next/navigation";\n\nexport default function HomePage() {\n  redirect(${JSON.stringify(targetTo)});\n}\n`,
+        "utf8",
+      );
+      rootCreated = true;
+      break;
+    }
+  }
+
+  if (!rootCreated) {
+    for (const appRel of [
     "src/App.tsx",
     "src/App.jsx",
     "src/App.ts",
@@ -270,6 +312,7 @@ if (!(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
       break;
     }
   }
+  }
 
   // Deep fallback: inspect entry files (src/index.*, src/client/index.*, src/main.*) for root component
   if (!rootCreated) {
@@ -282,6 +325,8 @@ if (!(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
       "StrictMode",
       "React.StrictMode",
       "ThemeProvider",
+      "CacheBuster",
+      "ErrorBoundary",
     ]);
     for (const entryRel of [
       "src/index.tsx",
@@ -346,25 +391,6 @@ if (!(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
         rootCreated = true;
       }
       if (rootCreated) break;
-    }
-  }
-
-  // Root redirect fallback: <Redirect from="/" to="/login" />
-  if (!rootCreated) {
-    for (const file of files) {
-      const src = await readFile(file, "utf8");
-      const m = /<(?:Redirect|Navigate)\b[^>]*\bfrom=["']\/["'][^>]*\bto=["']([^"']+)["']/.exec(
-        src,
-      );
-      if (m?.[1]) {
-        await mkdir(join(projectRoot, "app"), { recursive: true });
-        await writeFile(
-          join(projectRoot, "app", `page.${pageExt}`),
-          `import { redirect } from "next/navigation";\n\nexport default function HomePage() {\n  redirect(${JSON.stringify(m[1])});\n}\n`,
-          "utf8",
-        );
-        break;
-      }
     }
   }
 }

@@ -561,4 +561,71 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("extracts vendor CSS from package.json main, redirects root Navigate route, and unwraps imported img src", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-r2n-v25-"));
+    try {
+      await mkdir(join(dir, "src", "client"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "r2n-v25",
+          version: "1.0.0",
+          main: "src/client/custom-entry.js",
+          dependencies: {
+            react: "^18.2.0",
+            "react-dom": "^18.2.0",
+            "react-router-dom": "^6.20.0",
+            "react-scripts": "5.0.1",
+          },
+        }),
+      );
+      await writeFile(
+        join(dir, "src", "client", "custom-entry.js"),
+        [
+          'import "semantic-ui-css/semantic.min.css";',
+          'import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";',
+          'import logo from "./logo.png";',
+          "function CacheBuster({ children }) { return children; }",
+          "function Login() { return <img src={logo} alt='Logo' />; }",
+          "export default function App() {",
+          "  return (",
+          "    <CacheBuster>",
+          "      <BrowserRouter>",
+          "        <Routes>",
+          '          <Route path="/" element={<Navigate to="/dashboard" replace />} />',
+          '          <Route path="/login" element={<Login />} />',
+          "        </Routes>",
+          "      </BrowserRouter>",
+          "    </CacheBuster>",
+          "  );",
+          "}",
+        ].join("\n"),
+      );
+
+      const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+      const phase3 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs");
+      const r1 = await runCommand("node", [phase1, dir], { cwd: dir });
+      expect(r1.exitCode).toBe(0);
+      const r3 = await runCommand("node", [phase3, dir], { cwd: dir });
+      expect(r3.exitCode).toBe(0);
+
+      const layout = await readFile(join(dir, "app", "layout.jsx"), "utf8");
+      expect(layout).toContain('import "semantic-ui-css/semantic.min.css";');
+
+      const homePage = await readFile(join(dir, "app", "page.jsx"), "utf8");
+      expect(homePage).toContain('redirect("/dashboard")');
+
+      const entry = await readFile(join(dir, "src", "client", "custom-entry.js"), "utf8");
+      expect(entry).toContain('src={typeof logo === "string" ? logo : logo?.src}');
+
+      // Idempotent on second run
+      const r3Again = await runCommand("node", [phase3, dir], { cwd: dir });
+      expect(r3Again.exitCode).toBe(0);
+      const entryAgain = await readFile(join(dir, "src", "client", "custom-entry.js"), "utf8");
+      expect(entryAgain).toBe(entry);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

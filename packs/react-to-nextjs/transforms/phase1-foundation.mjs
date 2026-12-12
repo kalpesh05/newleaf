@@ -126,6 +126,7 @@ for (const rel of cssCandidates) {
   }
 }
 const entryCandidates = [
+  ...(typeof pkg?.main === "string" ? [pkg.main] : []),
   "src/index.tsx",
   "src/index.jsx",
   "src/index.ts",
@@ -133,6 +134,9 @@ const entryCandidates = [
   "src/client/index.tsx",
   "src/client/index.jsx",
   "src/client/index.js",
+  "src/client/client.tsx",
+  "src/client/client.jsx",
+  "src/client/client.js",
   "src/main.tsx",
   "src/main.jsx",
 ];
