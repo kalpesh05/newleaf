@@ -1047,4 +1047,33 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("converts XML/SVG namespace attributes (xmlns:xlink, xml:space) cleanly in EJS Server Components", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-r2n-v32-"));
+    const phase3 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs");
+    try {
+      await mkdir(join(dir, "template"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "r2n-v32", version: "1.0.0", dependencies: { react: "^18.2.0" } }),
+      );
+      await writeFile(
+        join(dir, "server.js"),
+        `app.get("/apps", (req, res) => { res.render("apps"); });\n`,
+      );
+      await writeFile(
+        join(dir, "template", "apps.ejs"),
+        `<html><body><div><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve"><path d="M0 0" /></svg></div></body></html>`,
+      );
+
+      expect((await runCommand("node", [phase3, dir], { cwd: dir })).exitCode).toBe(0);
+
+      const page = await readFile(join(dir, "app", "apps", "page.jsx"), "utf8");
+      expect(page).not.toContain("xmlns:xlink=");
+      expect(page).not.toContain("xml:space=");
+      expect(page).toContain('xmlnsXlink="http://www.w3.org/1999/xlink"');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

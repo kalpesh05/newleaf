@@ -314,6 +314,9 @@ function isBalancedJsx(jsxBody) {
   // Reject unquoted HTML attributes (e.g. width=100) which are invalid in JSX
   if (/<[A-Za-z][^>]*\s[A-Za-z_:-]+=(?!["'{])[^\s>]+/.test(jsxBody)) return false;
 
+  // Reject XML/SVG namespace attributes (e.g. xmlns:xlink, xml:space, xlink:href) which React JSX rejects
+  if (/<[A-Za-z][^>]*\s[A-Za-z_][A-Za-z0-9_-]*:[A-Za-z0-9_-]+=/.test(jsxBody)) return false;
+
   const stack = [];
   const tagRegex = /<\/?([A-Za-z][A-Za-z0-9-]*)([^>]*?)\/?>/g;
   for (const m of jsxBody.matchAll(tagRegex)) {
@@ -380,6 +383,9 @@ function convertEjsToServerComponent(ejsSource, routePath, templateName, locals)
     .replace(/\btabindex=/gi, "tabIndex=")
     .replace(/\bcolspan=/gi, "colSpan=")
     .replace(/\browspan=/gi, "rowSpan=")
+    .replace(/\bxmlns:xlink=/gi, "xmlnsXlink=")
+    .replace(/\bxlink:href=/gi, "xlinkHref=")
+    .replace(/\bxml:space=/gi, "xmlSpace=")
     .replace(/\bstyle="([^"]*)"/gi, (_, s) => inlineStyleToJsx(s))
     .replace(/\bstyle='([^']*)'/gi, (_, s) => inlineStyleToJsx(s))
     .replace(
