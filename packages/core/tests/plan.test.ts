@@ -870,4 +870,54 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("upgrades static raster img imports to next/image and reports clientSignals for oversized components", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-r2n-m4-"));
+    const phase4 = join(
+      PACKS_DIR,
+      "react-to-nextjs",
+      "transforms",
+      "phase4-optimize-and-parity.mjs",
+    );
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "r2n-m4", version: "1.0.0", dependencies: { react: "^18.2.0" } }),
+      );
+      const filler = Array.from({ length: 305 }, (_, i) => `// line ${String(i + 1)}`);
+      await writeFile(
+        join(dir, "src", "Hero.jsx"),
+        [
+          '"use client";',
+          'import { useState } from "react";',
+          'import logo from "./logo.png";',
+          ...filler,
+          "export function Hero() {",
+          "  const [open] = useState(false);",
+          '  return <img src={typeof logo === "string" ? logo : logo?.src} className="logo" alt="Logo" />;',
+          "}",
+        ].join("\n"),
+      );
+
+      expect((await runCommand("node", [phase4, dir], { cwd: dir })).exitCode).toBe(0);
+
+      const hero = await readFile(join(dir, "src", "Hero.jsx"), "utf8");
+      expect(hero).toContain('import Image from "next/image";');
+      expect(hero).toContain('<Image src={logo} className="logo" alt="Logo" />');
+
+      const parity = JSON.parse(
+        await readFile(join(dir, ".newleaf", "migration-parity.json"), "utf8"),
+      ) as {
+        optimizations: {
+          upgradedNextImages?: string[];
+          oversizedComponents: Array<{ file: string; lines: number; clientSignals?: string[] }>;
+        };
+      };
+      expect(parity.optimizations.upgradedNextImages).toEqual(["src/Hero.jsx"]);
+      expect(parity.optimizations.oversizedComponents[0]?.clientSignals).toEqual(["useState"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

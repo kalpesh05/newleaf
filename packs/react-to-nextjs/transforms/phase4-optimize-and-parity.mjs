@@ -45,6 +45,7 @@ const files = (await walk(projectRoot)).sort();
 
 const serverComponentCandidates = [];
 const nextImageOpportunities = [];
+const upgradedNextImages = [];
 const metadataOpportunities = [];
 const oversizedComponents = [];
 const importedImageTags = [];
@@ -54,9 +55,44 @@ const ssrRoutes = [];
 const csrRoutes = [];
 const authGuards = [];
 
+function upgradeImportedImgsToNextImage(source) {
+  if (/\b(?:function|class|const|let|var|import)\s+Image\b/.test(source) && !/from\s+["']next\/image["']/.test(source)) {
+    return source;
+  }
+  const rasterImports = new Set();
+  for (const m of source.matchAll(
+    /^\s*import\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+["'][^"']+\.(?:png|jpe?g|webp|gif|avif)["'];?/gm,
+  )) {
+    if (m[1]) rasterImports.add(m[1]);
+  }
+  if (rasterImports.size === 0) return source;
+
+  let changed = false;
+  let out = source.replace(
+    /<img\b([^>]*?)\bsrc=\{\s*(?:typeof\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*===\s*["']string["']\s*\?\s*\2\s*:\s*\2\?\.src|([A-Za-z_$][A-Za-z0-9_$]*))\s*\}([^>]*?)\/?>/gi,
+    (full, before, wrappedIdent, plainIdent, after) => {
+      const ident = wrappedIdent || plainIdent;
+      if (!ident || !rasterImports.has(ident)) return full;
+      changed = true;
+      const attrs = `${before}src={${ident}}${after}`.trimEnd();
+      const hasAlt = /\balt=/.test(attrs);
+      return `<Image ${attrs.trimStart()}${hasAlt ? "" : ' alt=""'} />`;
+    },
+  );
+  if (!changed) return source;
+  if (!/from\s+["']next\/image["']/.test(out)) {
+    if (/^\s*["']use client["'];?\s*\n+/m.test(out)) {
+      out = out.replace(/^(\s*["']use client["'];?\s*\n+)/m, `$1import Image from "next/image";\n`);
+    } else {
+      out = `import Image from "next/image";\n${out}`;
+    }
+  }
+  return out;
+}
+
 for (const file of files) {
   const rel = relative(projectRoot, file).replace(/\\/g, "/");
-  const content = await readFile(file, "utf8");
+  let content = await readFile(file, "utf8");
 
   const hasJsx = /<[A-Za-z][A-Za-z0-9.]*[\s/>]|React\.createElement\s*\(/.test(content);
   if (
@@ -77,9 +113,26 @@ for (const file of files) {
   ) {
     importedImageTags.push(rel);
   }
+  const upgradedContent = upgradeImportedImgsToNextImage(content);
+  if (upgradedContent !== content) {
+    await writeFile(file, upgradedContent, "utf8");
+    content = upgradedContent;
+    upgradedNextImages.push(rel);
+  }
   const lineCount = content.split("\n").length;
   if (!rel.startsWith("app/") && hasJsx && lineCount > 300) {
-    oversizedComponents.push({ file: rel, lines: lineCount });
+    const clientSignals = [
+      ...new Set(
+        [...content.matchAll(/\b(useState|useEffect|useRef|useContext|connect|window|document|localStorage)\b/g)].map(
+          (m) => m[1],
+        ),
+      ),
+    ];
+    oversizedComponents.push({
+      file: rel,
+      lines: lineCount,
+      ...(clientSignals.length > 0 ? { clientSignals } : {}),
+    });
   }
   if (/react-helmet/i.test(content)) {
     metadataOpportunities.push(rel);
@@ -168,6 +221,7 @@ const report = {
   optimizations: {
     serverComponentCandidates,
     nextImageOpportunities,
+    ...(upgradedNextImages.length > 0 ? { upgradedNextImages } : {}),
     importedImageTags,
     oversizedComponents,
     metadataOpportunities,
@@ -197,10 +251,21 @@ const mdLines = [
   ...serverComponentCandidates.slice(0, 15).map((f) => `  - \`${f}\``),
   `- \`next/image\` candidates (\`<img>\` tags): ${nextImageOpportunities.length}`,
   ...nextImageOpportunities.slice(0, 15).map((f) => `  - \`${f}\``),
+  ...(upgradedNextImages.length > 0
+    ? [
+        `- Automatically upgraded to \`next/image\` (\`<Image />\`, static imports): ${upgradedNextImages.length}`,
+        ...upgradedNextImages.slice(0, 15).map((f) => `  - \`${f}\``),
+      ]
+    : []),
   `- \`<img src={importedAsset}>\` StaticImageData candidates (use \`next/image\` or \`.src\`): ${importedImageTags.length}`,
   ...importedImageTags.slice(0, 15).map((f) => `  - \`${f}\``),
   `- Oversized components (>300 lines, consider splitting into Server + Client islands): ${oversizedComponents.length}`,
-  ...oversizedComponents.slice(0, 15).map((c) => `  - \`${c.file}\` (${c.lines} lines)`),
+  ...oversizedComponents
+    .slice(0, 15)
+    .map(
+      (c) =>
+        `  - \`${c.file}\` (${c.lines} lines${c.clientSignals?.length ? `; client hooks/globals: ${c.clientSignals.join(", ")}` : ""})`,
+    ),
   `- Metadata API candidates (\`react-helmet\`): ${metadataOpportunities.length}`,
   ...metadataOpportunities.slice(0, 15).map((f) => `  - \`${f}\``),
   `- Client env vars needing \`NEXT_PUBLIC_\` prefix or \`next.config.mjs\` \`env\`: ${clientOnlyEnvList.length}`,
