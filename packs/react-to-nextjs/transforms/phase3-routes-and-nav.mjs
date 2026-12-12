@@ -304,6 +304,30 @@ function inlineStyleToJsx(styleStr) {
   return entries.length > 0 ? `style={{ ${entries.join(", ")} }}` : "";
 }
 
+function isBalancedJsx(jsxBody) {
+  // Reject raw { or } that could break JSX (allow only our style={{...}} and {/* ejs: ... */} markers)
+  const withoutSafeBraces = jsxBody
+    .replace(/style=\{\{[^}]*\}\}/g, "")
+    .replace(/\{\/\*[\s\S]*?\*\/\s*""\}/g, "");
+  if (/[{}]/.test(withoutSafeBraces)) return false;
+
+  const stack = [];
+  const tagRegex = /<\/?([A-Za-z][A-Za-z0-9-]*)([^>]*?)\/?>/g;
+  for (const m of jsxBody.matchAll(tagRegex)) {
+    const raw = m[0];
+    const tagName = m[1].toLowerCase();
+    if (raw.startsWith("</")) {
+      if (stack.length === 0 || stack[stack.length - 1] !== tagName) {
+        return false;
+      }
+      stack.pop();
+    } else if (!raw.endsWith("/>")) {
+      stack.push(tagName);
+    }
+  }
+  return stack.length === 0;
+}
+
 function convertEjsToServerComponent(ejsSource, routePath, templateName, locals) {
   const titleMatch = /<title>([\s\S]*?)<\/title>/i.exec(ejsSource);
   const rawTitle = titleMatch?.[1]?.replace(/<%[\s\S]*?%>/g, "").trim();
@@ -326,6 +350,14 @@ function convertEjsToServerComponent(ejsSource, routePath, templateName, locals)
     .replace(/<style\b[\s\S]*?<\/style>/gi, "")
     .replace(/<!--[\s\S]*?-->/g, "");
 
+  const cleanHtml = body
+    .replace(/<%[-=]\s*([\s\S]*?)\s*%>/g, (_, expr) => {
+      const trimmed = expr.trim();
+      return locals.has(trimmed) ? locals.get(trimmed) : "";
+    })
+    .replace(/<%[\s\S]*?%>/g, "")
+    .trim();
+
   // Replace EJS output tags with known string locals or safe empty expression
   body = body.replace(/<%[-=]\s*([\s\S]*?)\s*%>/g, (_, expr) => {
     const trimmed = expr.trim();
@@ -346,11 +378,16 @@ function convertEjsToServerComponent(ejsSource, routePath, templateName, locals)
     .replace(/\browspan=/gi, "rowSpan=")
     .replace(/\bstyle="([^"]*)"/gi, (_, s) => inlineStyleToJsx(s))
     .replace(/\bstyle='([^']*)'/gi, (_, s) => inlineStyleToJsx(s))
-    .replace(/<(img|br|hr|input|meta|link)\b([^>]*?)(?<!\/)>/gi, "<$1$2 />")
+    .replace(
+      /<(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)\b([^>]*?)(?<!\/)>/gi,
+      "<$1$2 />",
+    )
     .trim();
 
   if (!body) {
     body = `<main><h1>${routePath}</h1></main>`;
+  } else if (!isBalancedJsx(body)) {
+    body = `<main dangerouslySetInnerHTML={{ __html: ${JSON.stringify(cleanHtml)} }} />`;
   } else if (!/^<(?:main|div|section|article|header|footer)\b/i.test(body)) {
     body = `<main>\n${body}\n</main>`;
   } else {

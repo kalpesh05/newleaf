@@ -968,4 +968,36 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("falls back to dangerouslySetInnerHTML when an EJS template has unbalanced HTML5 tags", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-r2n-ejs-unbalanced-"));
+    const phase3 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs");
+    try {
+      await mkdir(join(dir, "template"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "r2n-ejs-unbal",
+          version: "1.0.0",
+          dependencies: { react: "^18.2.0" },
+        }),
+      );
+      await writeFile(
+        join(dir, "server.js"),
+        `app.get("/affiliate", (req, res) => { res.render("affiliate"); });\n`,
+      );
+      await writeFile(
+        join(dir, "template", "affiliate.ejs"),
+        `<html><head><title>Partner</title></head><body><div><h2><span>Benefits</span> <span> of becoming </h2></div></body></html>`,
+      );
+
+      expect((await runCommand("node", [phase3, dir], { cwd: dir })).exitCode).toBe(0);
+
+      const page = await readFile(join(dir, "app", "affiliate", "page.jsx"), "utf8");
+      expect(page).toContain('title: "Partner"');
+      expect(page).toContain("dangerouslySetInnerHTML={{ __html:");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
