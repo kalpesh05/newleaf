@@ -1,4 +1,4 @@
-import { access, copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 const SKIP_DIRS = new Set([
@@ -355,5 +355,45 @@ if (!(await exists(join(appDir, "layout.tsx"))) && !(await exists(join(appDir, "
       `${providersImport}${cssBlock}export const dynamic = "force-dynamic";\n\nexport const metadata = {\n  title: ${JSON.stringify(pageTitle)},\n  description: ${JSON.stringify(pageDescription)},\n};\n\nexport default function RootLayout({ children }) {\n  return (\n    <html lang="en">\n      <body>${bodyChildren}</body>\n    </html>\n  );\n}\n`,
       "utf8",
     );
+  }
+}
+
+// 6. Archive legacy .babelrc if all presets/plugins are covered by Next.js SWC
+function isSwcCoveredBabelEntry(entry) {
+  const name = Array.isArray(entry) ? entry[0] : entry;
+  if (typeof name !== "string") return false;
+  return (
+    name === "next/babel" ||
+    name === "react-refresh/babel" ||
+    name.startsWith("@babel/preset-env") ||
+    name.startsWith("@babel/preset-react") ||
+    name.startsWith("@babel/preset-typescript") ||
+    name.startsWith("@babel/plugin-proposal-") ||
+    name.startsWith("@babel/plugin-transform-") ||
+    name.startsWith("@babel/plugin-syntax-")
+  );
+}
+
+for (const babelFile of [".babelrc", ".babelrc.json"]) {
+  const babelPath = join(projectRoot, babelFile);
+  if (!(await exists(babelPath))) continue;
+  const parsed = await readJson(babelPath);
+  if (!parsed || typeof parsed !== "object") continue;
+  const presets = Array.isArray(parsed.presets) ? parsed.presets : [];
+  const plugins = Array.isArray(parsed.plugins) ? parsed.plugins : [];
+  const envEntries =
+    parsed.env && typeof parsed.env === "object" ? Object.values(parsed.env) : [];
+  const envAllCovered = envEntries.every((e) => {
+    if (!e || typeof e !== "object") return false;
+    const ep = Array.isArray(e.presets) ? e.presets : [];
+    const epl = Array.isArray(e.plugins) ? e.plugins : [];
+    return ep.every(isSwcCoveredBabelEntry) && epl.every(isSwcCoveredBabelEntry);
+  });
+  if (
+    presets.every(isSwcCoveredBabelEntry) &&
+    plugins.every(isSwcCoveredBabelEntry) &&
+    envAllCovered
+  ) {
+    await rename(babelPath, join(projectRoot, `${babelFile}.legacy.bak`));
   }
 }

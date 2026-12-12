@@ -70,6 +70,29 @@ describe("verify failure parsers", () => {
       { file: "tests/app.test.ts", message: "> adds numbers" },
     ]);
   });
+
+  it("parses bundler import errors and SSR ReferenceError frames in build output", () => {
+    const buildOut = [
+      "./src/client/pages/dashboard_New/index.js",
+      "Attempted import error: 'unmountComponentAtNode' is not exported from 'react-dom'.",
+      "",
+      "ReferenceError: window is not defined",
+      "    at NotFoundPage.UNSAFE_componentWillMount (src/client/pages/notFoundPage/index.js:12:5)",
+    ].join("\n");
+
+    expect(parseVerifyFailures("build", buildOut)).toEqual([
+      {
+        file: "src/client/pages/dashboard_New/index.js",
+        message:
+          "Attempted import error: 'unmountComponentAtNode' is not exported from 'react-dom'.",
+      },
+      {
+        file: "src/client/pages/notFoundPage/index.js",
+        line: 12,
+        message: "ReferenceError: window is not defined",
+      },
+    ]);
+  });
 });
 
 describe("apply, repair, resume, and rollback", () => {

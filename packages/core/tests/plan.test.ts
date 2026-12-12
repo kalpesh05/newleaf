@@ -736,4 +736,49 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("archives SWC-covered .babelrc and preserves custom Babel plugins", async () => {
+    const dirStandard = await mkdtemp(join(tmpdir(), "newleaf-r2n-babel-std-"));
+    const dirCustom = await mkdtemp(join(tmpdir(), "newleaf-r2n-babel-custom-"));
+    const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+    try {
+      await writeFile(
+        join(dirStandard, "package.json"),
+        JSON.stringify({ name: "babel-std", version: "1.0.0", dependencies: { react: "^18.2.0" } }),
+      );
+      await writeFile(
+        join(dirStandard, ".babelrc"),
+        JSON.stringify({
+          presets: ["@babel/preset-env", ["@babel/preset-react", { runtime: "automatic" }]],
+          plugins: ["@babel/plugin-proposal-class-properties"],
+        }),
+      );
+      expect((await runCommand("node", [phase1, dirStandard], { cwd: dirStandard })).exitCode).toBe(
+        0,
+      );
+      await expect(access(join(dirStandard, ".babelrc"))).rejects.toThrow();
+      await expect(access(join(dirStandard, ".babelrc.legacy.bak"))).resolves.toBeUndefined();
+
+      await writeFile(
+        join(dirCustom, "package.json"),
+        JSON.stringify({
+          name: "babel-custom",
+          version: "1.0.0",
+          dependencies: { react: "^18.2.0" },
+        }),
+      );
+      await writeFile(
+        join(dirCustom, ".babelrc"),
+        JSON.stringify({
+          presets: ["@babel/preset-env"],
+          plugins: ["babel-plugin-macros"],
+        }),
+      );
+      expect((await runCommand("node", [phase1, dirCustom], { cwd: dirCustom })).exitCode).toBe(0);
+      await expect(access(join(dirCustom, ".babelrc"))).resolves.toBeUndefined();
+    } finally {
+      await rm(dirStandard, { recursive: true, force: true });
+      await rm(dirCustom, { recursive: true, force: true });
+    }
+  });
 });

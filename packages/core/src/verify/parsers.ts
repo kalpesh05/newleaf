@@ -19,6 +19,42 @@ export function parseVerifyFailures(verifier: string, output: string): VerifyFai
     }
   }
 
+  if (verifier === "build") {
+    // Matches bundler module errors: ./src/foo.js followed by Attempted import error / Module not found
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = (lines[i] ?? "").trim();
+      const modMatch = /^\.\/([^\s:]+\.[jt]sx?(?:\?.*)?)$/.exec(trimmed);
+      if (modMatch?.[1]) {
+        for (let j = i + 1; j <= Math.min(i + 3, lines.length - 1); j++) {
+          const nextLine = (lines[j] ?? "").trim();
+          if (/^(?:Attempted import error|Module not found):/.test(nextLine)) {
+            failures.push({ file: modMatch[1], message: nextLine });
+            break;
+          }
+        }
+      }
+      // Matches SSR/runtime ReferenceError/TypeError with stack trace file/line
+      const errMatch = /^(?:\[?\s*⨯\s*)?((?:ReferenceError|TypeError|SyntaxError):\s+.+)$/.exec(
+        trimmed,
+      );
+      if (errMatch?.[1]) {
+        const nextFrame = (lines[i + 1] ?? "").trim();
+        const frameMatch =
+          /\((?:\(ssr\)\/)?(?:\.\/)?([^():\s]+\.[jt]sx?):(\d+):\d+\)/.exec(nextFrame) ??
+          /at\s+.*?\(([^():\s]+\.[jt]sx?):(\d+):\d+\)/.exec(nextFrame);
+        if (frameMatch?.[1]) {
+          failures.push({
+            file: frameMatch[1],
+            ...(frameMatch[2] ? { line: Number(frameMatch[2]) } : {}),
+            message: errMatch[1],
+          });
+        } else {
+          failures.push({ message: errMatch[1] });
+        }
+      }
+    }
+  }
+
   if (verifier === "lint") {
     // Matches eslint unix/stylish lines like /path/file.ts:12:5: error ...
     const eslintColon = /^([^\s:]+):(\d+):\d+:\s*(error\s+.*)$/;
