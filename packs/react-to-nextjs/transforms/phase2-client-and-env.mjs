@@ -1,5 +1,5 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 
 const SKIP_DIRS = new Set([
   "node_modules",
@@ -48,9 +48,106 @@ function hasFileIgnoreDirective(source) {
   return false;
 }
 
-function transformClientAndEnv(source) {
-  if (hasFileIgnoreDirective(source)) return source;
+function fixPreExistingJsxAndImports(source, relPath) {
   let out = source;
+
+  // 1. Deduplicate identical specifiers in `import { ... } from "..."`
+  const dedupedImports = out.replace(
+    /import\s*\{([^}]+)\}\s*from\s*(["'][^"']+["'];?)/g,
+    (full, specList, mod) => {
+      const seen = new Set();
+      const kept = [];
+      let dup = false;
+      for (const rawPart of specList.split(",")) {
+        const part = rawPart.trim();
+        if (!part) continue;
+        if (seen.has(part)) {
+          dup = true;
+        } else {
+          seen.add(part);
+          kept.push(part);
+        }
+      }
+      return dup ? `import { ${kept.join(", ")} } from ${mod}` : full;
+    },
+  );
+  if (dedupedImports !== out) {
+    out = dedupedImports;
+    console.log(`[newleaf] Fixed duplicate import specifier in ${relPath}`);
+  }
+
+  // 2. Self-close unclosed HTML void tags in JSX (<img ...>, <br>, <hr>, <input ...>)
+  if (/<(?:img|br|hr|input)\b/i.test(out)) {
+    let fixedVoid = "";
+    let cursor = 0;
+    let i = 0;
+    let voidFixedCount = 0;
+    while (i < out.length) {
+      const m = /<(img|br|hr|input)(?=[\s/>])/gi;
+      m.lastIndex = i;
+      const match = m.exec(out);
+      if (!match) break;
+      const idx = match.index;
+      const tagName = match[1].toLowerCase();
+      let j = idx + match[0].length;
+      let braceDepth = 0;
+      let quote = null;
+      let foundClose = false;
+      while (j < out.length) {
+        const ch = out[j];
+        if (quote) {
+          if (ch === "\\" && j + 1 < out.length) {
+            j += 2;
+            continue;
+          }
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'" || ch === "`") {
+          quote = ch;
+        } else if (ch === "{") {
+          braceDepth += 1;
+        } else if (ch === "}" && braceDepth > 0) {
+          braceDepth -= 1;
+        } else if (ch === ">" && braceDepth === 0) {
+          foundClose = true;
+          const isSelfClosed = out[j - 1] === "/";
+          const hasExplicitClose = new RegExp(`^\\s*</${tagName}\\s*>`, "i").test(
+            out.slice(j + 1),
+          );
+          if (!isSelfClosed && !hasExplicitClose) {
+            fixedVoid += `${out.slice(cursor, idx)}${out.slice(idx, j)} />`;
+            cursor = j + 1;
+            voidFixedCount += 1;
+          }
+          i = j + 1;
+          break;
+        }
+        j += 1;
+      }
+      if (!foundClose) break;
+    }
+    if (voidFixedCount > 0) {
+      fixedVoid += out.slice(cursor);
+      out = fixedVoid;
+      console.log(`[newleaf] Fixed unclosed JSX void tag in ${relPath}`);
+    }
+  }
+
+  // 3. Repair unbraced ternary JSX child ending with `}` before </tag> (e.g. `<p>\n  (a) && ... ? x : ""}\n</p>`)
+  const fixedTernary = out.replace(
+    /(<[A-Za-z][A-Za-z0-9.]*(?:\s+(?:"[^"]*"|'[^']*'|\{(?:[^{}]|\{[^}]*\})*\}|[^>"'{}])*)?>)([ \t]*\r?\n[ \t]*)(\([^<{}]+\)\s*&&[^<{}]+\?\s*[^<{}]+:\s*[^<{}]+\})([ \t]*\r?\n[ \t]*<\/[A-Za-z][A-Za-z0-9.]*>)/g,
+    (full, openTag, ws1, exprWithCloseBrace, closeTag) => {
+      console.log(`[newleaf] Fixed unbraced JSX expression in ${relPath}`);
+      return `${openTag}${ws1}{${exprWithCloseBrace}${closeTag}`;
+    },
+  );
+  out = fixedTernary;
+
+  return out;
+}
+
+function transformClientAndEnv(source, relPath = "") {
+  if (hasFileIgnoreDirective(source)) return source;
+  let out = fixPreExistingJsxAndImports(source, relPath);
   out = out.replace(/process\.env\.REACT_APP_([A-Z0-9_]+)/g, "process.env.NEXT_PUBLIC_$1");
   out = out.replace(/import\.meta\.env\.VITE_([A-Z0-9_]+)/g, "process.env.NEXT_PUBLIC_$1");
 
@@ -111,7 +208,8 @@ const projectRoot = resolve(process.argv[2] ?? process.cwd());
 const files = await walk(projectRoot);
 for (const file of files) {
   const original = await readFile(file, "utf8");
-  const next = transformClientAndEnv(original);
+  const relPath = relative(projectRoot, file).replace(/\\/g, "/");
+  const next = transformClientAndEnv(original, relPath);
   if (next !== original) {
     await writeFile(file, next, "utf8");
   }

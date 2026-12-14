@@ -1105,4 +1105,69 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("detects pre-existing source syntax issues in plan and auto-fixes common JSX/import bugs in phase2", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-r2n-v34-"));
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "r2n-v34",
+          version: "1.0.0",
+          dependencies: { react: "^18.2.0", "react-dom": "^18.2.0" },
+        }),
+      );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify({
+          name: "r2n-v34",
+          lockfileVersion: 3,
+          packages: { "": { name: "r2n-v34" } },
+        }),
+      );
+      await writeFile(
+        join(dir, "src", "Broken.jsx"),
+        [
+          'import { default as React, default as React } from "react";',
+          "export function Broken({ items }) {",
+          "  return (",
+          "    <div>",
+          '      <img src="https://example.com/a.png">',
+          '      <p style={{ marginLeft: "10px" }}>',
+          '        (items) && items.length > 0 ? items.length + " items" : ""}',
+          "      </p>",
+          "    </div>",
+          "  );",
+          "}",
+        ].join("\n"),
+      );
+
+      const plan = await runPlan({
+        projectRoot: dir,
+        targets: ["react-to-nextjs"],
+        packDirs: [PACKS_DIR],
+        scanOptions: OFFLINE_MOCKS,
+        writePlan: false,
+        now: FIXED_NOW,
+      });
+      expect(
+        plan.warnings.some((w) => w.includes("Pre-existing source syntax issue(s) detected")),
+      ).toBe(true);
+
+      const r2 = await runCommand("node", [phase2, dir], { cwd: dir });
+      expect(r2.exitCode).toBe(0);
+      expect(r2.stdout).toContain("Fixed duplicate import specifier in src/Broken.jsx");
+      expect(r2.stdout).toContain("Fixed unclosed JSX void tag in src/Broken.jsx");
+      expect(r2.stdout).toContain("Fixed unbraced JSX expression in src/Broken.jsx");
+
+      const fixed = await readFile(join(dir, "src", "Broken.jsx"), "utf8");
+      expect(fixed).toContain('import { default as React } from "react";');
+      expect(fixed).toContain('<img src="https://example.com/a.png" />');
+      expect(fixed).toContain('{(items) && items.length > 0 ? items.length + " items" : ""}');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

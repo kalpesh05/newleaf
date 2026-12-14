@@ -11,6 +11,7 @@ import {
 } from "../project/architecture.js";
 import { runCommand } from "../run-command.js";
 import { runScan, type RunScanOptions } from "../scan/scan.js";
+import { scanSourceSyntaxIssues } from "../scan/syntax-preflight.js";
 import {
   SeveritySchema,
   type RefactorTarget,
@@ -584,6 +585,16 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
   const targets = options.targets ?? [];
   const arch = await analyzeProjectArchitecture(root);
   const architectureInsights = buildArchitectureInsights(arch);
+  const syntaxIssues = await scanSourceSyntaxIssues(root);
+  if (syntaxIssues.length > 0) {
+    const preview = syntaxIssues
+      .slice(0, 8)
+      .map((i) => `${i.file}:${String(i.line)} (${i.message})`)
+      .join("; ");
+    warnings.push(
+      `Pre-existing source syntax issue(s) detected (${String(syntaxIssues.length)}): ${preview}`,
+    );
+  }
 
   for (const rawInputTarget of targets) {
     const rawTarget = TARGET_ALIASES[rawInputTarget] ?? rawInputTarget;
