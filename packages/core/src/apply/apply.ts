@@ -70,6 +70,7 @@ export interface RunApplyOptions {
   dryRun?: boolean;
   autoBranch?: boolean;
   skipInstall?: boolean;
+  safeguard?: boolean;
   config?: NewLeafConfig;
   llmProvider?: LlmProvider;
   logger?: Logger;
@@ -111,6 +112,7 @@ async function generateStepDryRunPreview(
   step: UpgradeStep,
   llmProvider?: LlmProvider,
   logger?: Logger,
+  safeguard?: boolean,
 ): Promise<string> {
   const tempRoot = await mkdtemp(join(tmpdir(), "newleaf-dryrun-"));
   try {
@@ -122,8 +124,9 @@ async function generateStepDryRunPreview(
     await collectTextFiles(tempRoot, tempRoot, before);
 
     await updatePackageJsonDeps(tempRoot, step.dependencyChanges);
+    const transformEnv = safeguard ? { NEWLEAF_SAFEGUARD: "1" } : undefined;
     for (const transform of step.transforms) {
-      await runTransform(tempRoot, step, transform, logger);
+      await runTransform(tempRoot, step, transform, logger, transformEnv);
     }
     if (step.refactorTargets && step.refactorTargets.length > 0) {
       await applyRefactorTargets({
@@ -197,6 +200,7 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
       step,
       options.llmProvider,
       options.logger,
+      options.safeguard,
     );
     return {
       stepId: step.id,
@@ -270,10 +274,11 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
     await saveApplyState(root, state);
   }
 
+  const transformEnv = options.safeguard ? { NEWLEAF_SAFEGUARD: "1" } : undefined;
   for (const transform of step.transforms) {
     const actionKey = `transform:${transform.id}`;
     if (progress.completedActions.includes(actionKey)) continue;
-    await runTransform(root, step, transform, options.logger);
+    await runTransform(root, step, transform, options.logger, transformEnv);
     const transformGate = await runRefactorGate(root, undefined, options.logger);
     if (!transformGate.ok) {
       for (const issue of transformGate.syntaxIssues) {
@@ -445,6 +450,7 @@ export async function runApplyAll(options: {
   projectRoot: string;
   dryRun?: boolean;
   skipInstall?: boolean;
+  safeguard?: boolean;
   config?: NewLeafConfig;
   llmProvider?: LlmProvider;
   logger?: Logger;
@@ -464,6 +470,7 @@ export async function runApplyAll(options: {
       stepId: step.id,
       ...(options.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
       ...(options.skipInstall !== undefined ? { skipInstall: options.skipInstall } : {}),
+      ...(options.safeguard !== undefined ? { safeguard: options.safeguard } : {}),
       ...(options.config !== undefined ? { config: options.config } : {}),
       ...(options.llmProvider !== undefined ? { llmProvider: options.llmProvider } : {}),
       ...(options.logger !== undefined ? { logger: options.logger } : {}),
@@ -482,6 +489,7 @@ export async function runApplyNext(options: {
   projectRoot: string;
   dryRun?: boolean;
   skipInstall?: boolean;
+  safeguard?: boolean;
   config?: NewLeafConfig;
   llmProvider?: LlmProvider;
   logger?: Logger;
@@ -498,6 +506,7 @@ export async function runApplyNext(options: {
     stepId: nextStep.id,
     ...(options.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
     ...(options.skipInstall !== undefined ? { skipInstall: options.skipInstall } : {}),
+    ...(options.safeguard !== undefined ? { safeguard: options.safeguard } : {}),
     ...(options.config !== undefined ? { config: options.config } : {}),
     ...(options.llmProvider !== undefined ? { llmProvider: options.llmProvider } : {}),
     ...(options.logger !== undefined ? { logger: options.logger } : {}),

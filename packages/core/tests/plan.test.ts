@@ -1371,4 +1371,39 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("wires react-safeguard into package.json and app/providers.jsx only when NEWLEAF_SAFEGUARD=1", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-safeguard-optin-"));
+    try {
+      const phase1 = resolve(
+        __dirname,
+        "../../../packs/react-to-nextjs/transforms/phase1-foundation.mjs",
+      );
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "app", dependencies: { react: "18.3.1" } }),
+      );
+
+      const r1 = await runCommand("node", [phase1, dir], {
+        cwd: dir,
+        env: { ...process.env, NEWLEAF_SAFEGUARD: "1" },
+      });
+      expect(r1.exitCode).toBe(0);
+
+      const pkgAfter = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as {
+        dependencies: Record<string, string>;
+      };
+      expect(pkgAfter.dependencies["react-safeguard"]).toBe("^1.3.0");
+
+      const providers = await readFile(join(dir, "app", "providers.jsx"), "utf8");
+      expect(providers).toContain(
+        'import { GuardianProvider, SafeSection } from "react-safeguard";',
+      );
+      expect(providers).toContain('import { GuardianDevOverlay } from "react-safeguard/dev";');
+      expect(providers).toContain('<GuardianProvider><SafeSection name="AppRoot">');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

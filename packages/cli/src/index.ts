@@ -37,7 +37,7 @@ import {
   type LlmProvider,
 } from "newleaf-core";
 
-export const CLI_VERSION = "0.0.41";
+export const CLI_VERSION = "0.0.42";
 
 export function createProgram(): Command {
   const program = new Command();
@@ -302,6 +302,11 @@ export function createProgram(): Command {
       false,
     )
     .option("--skip-install", "Skip package manager install", false)
+    .option(
+      "--safeguard",
+      "Opt-in: wire react-safeguard error boundary & dev inspector into migrated React/Next.js apps",
+      false,
+    )
     .action(
       async (
         opts: {
@@ -313,6 +318,7 @@ export function createProgram(): Command {
           dryRun: boolean;
           autoBranch: boolean;
           skipInstall: boolean;
+          safeguard: boolean;
         },
         cmd: Command,
       ) => {
@@ -361,6 +367,7 @@ export function createProgram(): Command {
               projectRoot,
               dryRun: opts.dryRun,
               skipInstall: opts.skipInstall,
+              safeguard: opts.safeguard,
               config,
               ...(llmProvider !== undefined ? { llmProvider } : {}),
               logger,
@@ -392,6 +399,7 @@ export function createProgram(): Command {
                 projectRoot,
                 dryRun: opts.dryRun,
                 skipInstall: opts.skipInstall,
+                safeguard: opts.safeguard,
                 config,
                 ...(llmProvider !== undefined ? { llmProvider } : {}),
                 logger,
@@ -402,6 +410,7 @@ export function createProgram(): Command {
                 dryRun: opts.dryRun,
                 autoBranch: opts.autoBranch,
                 skipInstall: opts.skipInstall,
+                safeguard: opts.safeguard,
                 config,
                 ...(llmProvider !== undefined ? { llmProvider } : {}),
                 logger,

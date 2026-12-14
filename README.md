@@ -37,6 +37,7 @@ npx --yes --prefer-online @kalpesh05/newleaf@latest analyze
 npx --yes --prefer-online @kalpesh05/newleaf@latest plan --target react-to-nextjs
 
 # 3. Apply all steps into a new directory (leaves your original repo untouched)
+#    Optional: pass --safeguard to wire react-safeguard error boundary & dev inspector
 npx --yes --prefer-online @kalpesh05/newleaf@latest apply --all --out-dir ../my-app-nextjs --skip-install
 
 # 4. Install dependencies, configure env vars, build, and run

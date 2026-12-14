@@ -50,6 +50,7 @@ async function readJson(filePath) {
 }
 
 const projectRoot = resolve(process.argv[2] ?? process.cwd());
+const useSafeguard = process.env.NEWLEAF_SAFEGUARD === "1";
 
 // 1. Update package.json with Next.js dependency & scripts
 const pkgPath = join(projectRoot, "package.json");
@@ -59,6 +60,11 @@ if (pkg && typeof pkg === "object") {
   const deps = pkg.dependencies && typeof pkg.dependencies === "object" ? pkg.dependencies : {};
   if (!deps.next) {
     deps.next = "^15.0.0";
+    pkg.dependencies = deps;
+    changed = true;
+  }
+  if (useSafeguard && !deps["react-safeguard"]) {
+    deps["react-safeguard"] = "^1.3.0";
     pkg.dependencies = deps;
     changed = true;
   }
@@ -376,7 +382,7 @@ if (!(await exists(join(appDir, "layout.tsx"))) && !(await exists(join(appDir, "
 
   let providersImport = "";
   let bodyChildren = "{children}";
-  if (detectedStoreImport || hasRouter) {
+  if (detectedStoreImport || hasRouter || useSafeguard) {
     const provExt = isTs ? "tsx" : "jsx";
     const provFile = join(appDir, `providers.${provExt}`);
     if (!(await exists(provFile))) {
@@ -392,6 +398,9 @@ if (!(await exists(join(appDir, "layout.tsx"))) && !(await exists(join(appDir, "
       const routerImports = hasRouter
         ? `import { useEffect, useState } from "react";\nimport { BrowserRouter } from "react-router-dom";\n`
         : "";
+      const safeguardImports = useSafeguard
+        ? `import { GuardianProvider, SafeSection } from "react-safeguard";\nimport { GuardianDevOverlay } from "react-safeguard/dev";\n`
+        : "";
       const mountGuard = hasRouter
         ? `  const [mounted, setMounted] = useState(false);\n  useEffect(() => {\n    setMounted(true);\n  }, []);\n`
         : "";
@@ -403,9 +412,13 @@ if (!(await exists(join(appDir, "layout.tsx"))) && !(await exists(join(appDir, "
       } else if (detectedStoreImport) {
         returnExpr = `<Provider store={store}>{children}</Provider>`;
       }
+      if (useSafeguard) {
+        const innerJsx = returnExpr.startsWith("{") ? returnExpr : `{${returnExpr}}`;
+        returnExpr = `<GuardianProvider><SafeSection name="AppRoot">${innerJsx}</SafeSection><GuardianDevOverlay /></GuardianProvider>`;
+      }
       await writeFile(
         provFile,
-        `"use client";\n\n${reactNodeImport}${routerImports}${reduxImports}\nexport function Providers({ children }${childrenType}) {\n${mountGuard}  return ${returnExpr};\n}\n`,
+        `"use client";\n\n${reactNodeImport}${safeguardImports}${routerImports}${reduxImports}\nexport function Providers({ children }${childrenType}) {\n${mountGuard}  return ${returnExpr};\n}\n`,
         "utf8",
       );
     }

@@ -103,6 +103,7 @@ export async function runTransform(
   step: UpgradeStep,
   transform: TransformRef,
   logger?: Logger,
+  env?: Record<string, string>,
 ): Promise<TransformExecutionResult> {
   if (transform.type === "builtin" && transform.id === "update-node-declarations") {
     return updateNodeDeclarations(projectRoot, step.to);
@@ -113,6 +114,7 @@ export async function runTransform(
     if (!cmd) return { changedFiles: [], notes: ["Empty external-cli command."] };
     const res = await runCommand(cmd, args, {
       cwd: projectRoot,
+      ...(env !== undefined ? { env } : {}),
       ...(logger !== undefined ? { logger } : {}),
     });
     return {
@@ -135,6 +137,7 @@ export async function runTransform(
         : ["tsx", transform.path];
     const res = await runCommand(bin, args, {
       cwd: projectRoot,
+      ...(env !== undefined ? { env } : {}),
       ...(logger !== undefined ? { logger } : {}),
     });
     return {
