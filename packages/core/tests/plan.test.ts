@@ -1283,4 +1283,82 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("extracts Express views shell scripts/metadata, guards external window globals, and warns on unset .env.local vars", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-express-shell-globals-"));
+    try {
+      const phase1 = resolve(
+        __dirname,
+        "../../../packs/react-to-nextjs/transforms/phase1-foundation.mjs",
+      );
+      const phase2 = resolve(
+        __dirname,
+        "../../../packs/react-to-nextjs/transforms/phase2-client-and-env.mjs",
+      );
+      const phase4 = resolve(
+        __dirname,
+        "../../../packs/react-to-nextjs/transforms/phase4-optimize-and-parity.mjs",
+      );
+      await mkdir(join(dir, "template"), { recursive: true });
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "app", dependencies: { react: "18.3.1" } }),
+      );
+      await writeFile(join(dir, "server.js"), 'app.set("views", __dirname + "/template");\n');
+      await writeFile(
+        join(dir, "template", "app.ejs"),
+        [
+          "<html><head>",
+          "<title>My Express React App</title>",
+          '<meta name="description" content="Generic SPA shell" />',
+          '<script src="https://cdn.example.com/widget.js"></script>',
+          '</head><body><div id="root"></div></body></html>',
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "WidgetHandler.js"),
+        [
+          "export function initWidget() {",
+          "  if (window.CustomWidget) window.CustomWidget.show();",
+          "}",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "Login.js"),
+        [
+          "export function onLogin(user) {",
+          "  CustomWidget.identify(user.id);",
+          "  return process.env.SECRET_KEY;",
+          "}",
+        ].join("\n"),
+      );
+      await writeFile(join(dir, ".env.local"), "SECRET_KEY=\n");
+
+      const r1 = await runCommand("node", [phase1, dir], { cwd: dir });
+      expect(r1.exitCode).toBe(0);
+      const layout = await readFile(join(dir, "app", "layout.jsx"), "utf8");
+      expect(layout).toContain('import Script from "next/script";');
+      expect(layout).toContain(
+        '<Script src="https://cdn.example.com/widget.js" strategy="afterInteractive" />',
+      );
+      expect(layout).toContain('"My Express React App"');
+      expect(layout).toContain('"Generic SPA shell"');
+
+      const r2 = await runCommand("node", [phase2, dir], { cwd: dir });
+      expect(r2.exitCode).toBe(0);
+      const loginAfter = await readFile(join(dir, "src", "Login.js"), "utf8");
+      expect(loginAfter).toContain(
+        'typeof CustomWidget !== "undefined" && CustomWidget.identify(user.id);',
+      );
+
+      const r4 = await runCommand("node", [phase4, dir], { cwd: dir });
+      expect(r4.exitCode).toBe(0);
+      expect(r4.stdout).toContain("unset env var(s) (SECRET_KEY)");
+      const parityMd = await readFile(join(dir, ".newleaf", "migration-parity.md"), "utf8");
+      expect(parityMd).toContain("Unset environment variables in `.env.local`");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

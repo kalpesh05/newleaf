@@ -282,6 +282,28 @@ const hasBabelRc =
   (await exists(join(projectRoot, ".babelrc.json")));
 
 const clientOnlyEnvList = [...clientNonPublicEnvVars].sort();
+const unsetEnvVars = [];
+let unsetEnvSource = "";
+for (const envRel of [".env.local", ".env.local.example"]) {
+  const envAbs = join(projectRoot, envRel);
+  if (!(await exists(envAbs))) continue;
+  const envText = await readFile(envAbs, "utf8");
+  for (const line of envText.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq > 0 && trimmed.slice(eq + 1).trim() === "") {
+      unsetEnvVars.push(trimmed.slice(0, eq).trim());
+    }
+  }
+  unsetEnvSource = envRel;
+  break;
+}
+if (unsetEnvVars.length > 0) {
+  console.log(
+    `[newleaf] Warning: ${unsetEnvSource} has ${unsetEnvVars.length} unset env var(s) (${unsetEnvVars.join(", ")}) — fill them in before running next build/start.`,
+  );
+}
 
 const report = {
   parityChecks: checks,
@@ -342,6 +364,12 @@ const mdLines = [
   ...metadataOpportunities.slice(0, 15).map((f) => `  - \`${f}\``),
   `- Client env vars needing \`NEXT_PUBLIC_\` prefix or \`next.config.mjs\` \`env\`: ${clientOnlyEnvList.length}`,
   ...clientOnlyEnvList.slice(0, 20).map((v) => `  - \`${v}\``),
+  ...(unsetEnvVars.length > 0
+    ? [
+        `- Unset environment variables in \`${unsetEnvSource}\` (${unsetEnvVars.length}) — populate before running \`next build\`/\`next start\`:`,
+        ...unsetEnvVars.slice(0, 20).map((v) => `  - \`${v}\``),
+      ]
+    : []),
   ...(hasBabelRc
     ? [
         "- Legacy `.babelrc` detected: remove or migrate custom Babel plugins to `next.config.*` to enable Next.js SWC compiler for faster builds.",

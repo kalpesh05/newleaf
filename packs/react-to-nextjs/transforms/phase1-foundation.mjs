@@ -234,19 +234,89 @@ for (const entryRel of entryCandidates) {
 
 let pageTitle = "Migrated Next.js App";
 let pageDescription = "Migrated from React SPA to Next.js App Router";
+const externalScriptSrcs = [];
+const seenScripts = new Set();
+
+function extractShellMetadataAndScripts(html) {
+  const titleMatch = /<title>([^<]+)<\/title>/i.exec(html);
+  if (titleMatch?.[1]) {
+    const cleaned = titleMatch[1].replace(/<%[\s\S]*?%>/g, "").trim();
+    if (cleaned && pageTitle === "Migrated Next.js App") {
+      pageTitle = cleaned;
+    }
+  }
+  const descMatch = /<meta\s+name=["']description["']\s+content=["']([^"']+)["']/i.exec(html);
+  if (descMatch?.[1]) {
+    const cleaned = descMatch[1].replace(/<%[\s\S]*?%>/g, "").trim();
+    if (cleaned && pageDescription === "Migrated from React SPA to Next.js App Router") {
+      pageDescription = cleaned;
+    }
+  }
+  for (const m of html.matchAll(/<script\b[^>]*\bsrc=["'](https?:\/\/[^"']+)["'][^>]*>/gi)) {
+    const src = m[1]?.trim();
+    if (src && !src.includes("<%") && !seenScripts.has(src)) {
+      seenScripts.add(src);
+      externalScriptSrcs.push(src);
+    }
+  }
+}
+
+let foundHtmlShell = false;
 for (const htmlRel of ["index.html", "public/index.html"]) {
   const htmlPath = join(projectRoot, htmlRel);
   if (await exists(htmlPath)) {
-    const html = await readFile(htmlPath, "utf8");
-    const titleMatch = /<title>([^<]+)<\/title>/i.exec(html);
-    if (titleMatch?.[1]?.trim()) {
-      pageTitle = titleMatch[1].trim();
-    }
-    const descMatch = /<meta\s+name=["']description["']\s+content=["']([^"']+)["']/i.exec(html);
-    if (descMatch?.[1]?.trim()) {
-      pageDescription = descMatch[1].trim();
-    }
+    extractShellMetadataAndScripts(await readFile(htmlPath, "utf8"));
+    foundHtmlShell = true;
     break;
+  }
+}
+
+if (!foundHtmlShell) {
+  const viewDirs = new Set(["views", "templates", "template"]);
+  for (const srvRel of ["server.js", "server.ts", "app.js", "app.ts", "index.js"]) {
+    const srvPath = join(projectRoot, srvRel);
+    if (!(await exists(srvPath))) continue;
+    const srvSrc = await readFile(srvPath, "utf8");
+    for (const m of srvSrc.matchAll(
+      /app\.set\(\s*["']views["']\s*,\s*(?:__dirname\s*\+\s*["']([^"']+)["']|path\.join\(\s*__dirname\s*,\s*["']([^"']+)["']\s*\)|["']([^"']+)["'])/g,
+    )) {
+      const dir = (m[1] || m[2] || m[3] || "").replace(/^\/+/, "");
+      if (dir) viewDirs.add(dir);
+    }
+  }
+  for (const vDir of viewDirs) {
+    const absViewDir = join(projectRoot, vDir);
+    if (!(await exists(absViewDir))) continue;
+    let entries = [];
+    try {
+      entries = await readdir(absViewDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const preferred = ["index.html", "index.ejs", "app.ejs", "app.html"];
+    const candidates = [
+      ...preferred.filter((name) => entries.some((e) => e.isFile() && e.name === name)),
+      ...entries
+        .filter(
+          (e) =>
+            e.isFile() &&
+            /\.(?:ejs|html)$/i.test(e.name) &&
+            !preferred.includes(e.name) &&
+            !/404|500|error/i.test(e.name),
+        )
+        .map((e) => e.name),
+    ];
+    for (const name of candidates) {
+      const tpl = await readFile(join(absViewDir, name), "utf8");
+      if (/id=["'](?:root|app)["']/.test(tpl) || preferred.includes(name)) {
+        extractShellMetadataAndScripts(tpl);
+        if (externalScriptSrcs.length > 0 || pageTitle !== "Migrated Next.js App") {
+          foundHtmlShell = true;
+          break;
+        }
+      }
+    }
+    if (foundHtmlShell) break;
   }
 }
 
@@ -343,16 +413,22 @@ if (!(await exists(join(appDir, "layout.tsx"))) && !(await exists(join(appDir, "
     bodyChildren = "<Providers>{children}</Providers>";
   }
 
+  const scriptImport = externalScriptSrcs.length > 0 ? `import Script from "next/script";\n` : "";
+  const scriptTags =
+    externalScriptSrcs.length > 0
+      ? `\n${externalScriptSrcs.map((src) => `        <Script src=${JSON.stringify(src)} strategy="afterInteractive" />`).join("\n")}`
+      : "";
+
   if (isTs) {
     await writeFile(
       join(appDir, "layout.tsx"),
-      `import type { Metadata } from "next";\nimport type { ReactNode } from "react";\n${providersImport}${cssBlock}\nexport const dynamic = "force-dynamic";\n\nexport const metadata: Metadata = {\n  title: ${JSON.stringify(pageTitle)},\n  description: ${JSON.stringify(pageDescription)},\n};\n\nexport default function RootLayout({ children }: { children: ReactNode }) {\n  return (\n    <html lang="en">\n      <body>${bodyChildren}</body>\n    </html>\n  );\n}\n`,
+      `import type { Metadata } from "next";\nimport type { ReactNode } from "react";\n${scriptImport}${providersImport}${cssBlock}\nexport const dynamic = "force-dynamic";\n\nexport const metadata: Metadata = {\n  title: ${JSON.stringify(pageTitle)},\n  description: ${JSON.stringify(pageDescription)},\n};\n\nexport default function RootLayout({ children }: { children: ReactNode }) {\n  return (\n    <html lang="en">\n      <body>${bodyChildren}${scriptTags}</body>\n    </html>\n  );\n}\n`,
       "utf8",
     );
   } else {
     await writeFile(
       join(appDir, "layout.jsx"),
-      `${providersImport}${cssBlock}export const dynamic = "force-dynamic";\n\nexport const metadata = {\n  title: ${JSON.stringify(pageTitle)},\n  description: ${JSON.stringify(pageDescription)},\n};\n\nexport default function RootLayout({ children }) {\n  return (\n    <html lang="en">\n      <body>${bodyChildren}</body>\n    </html>\n  );\n}\n`,
+      `${scriptImport}${providersImport}${cssBlock}export const dynamic = "force-dynamic";\n\nexport const metadata = {\n  title: ${JSON.stringify(pageTitle)},\n  description: ${JSON.stringify(pageDescription)},\n};\n\nexport default function RootLayout({ children }) {\n  return (\n    <html lang="en">\n      <body>${bodyChildren}${scriptTags}</body>\n    </html>\n  );\n}\n`,
       "utf8",
     );
   }

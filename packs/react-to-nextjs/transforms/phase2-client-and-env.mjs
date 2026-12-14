@@ -162,7 +162,7 @@ function fixPreExistingJsxAndImports(source, relPath) {
   return out;
 }
 
-function transformClientAndEnv(source, relPath = "") {
+function transformClientAndEnv(source, relPath = "", externalGlobals = []) {
   if (hasFileIgnoreDirective(source)) return source;
   let out = fixPreExistingJsxAndImports(source, relPath);
   out = out.replace(/process\.env\.REACT_APP_([A-Z0-9_]+)/g, "process.env.NEXT_PUBLIC_$1");
@@ -214,6 +214,16 @@ function transformClientAndEnv(source, relPath = "") {
         : `import { Joyride as ${defName} } from "react-joyride";`,
   );
 
+  // Guard statement-level external browser SDK global calls (discovered via window.<Global>)
+  for (const g of externalGlobals) {
+    const declRe = new RegExp(
+      `\\b(?:import\\b[^;\\n]*\\b${g}\\b|(?:const|let|var|function|class)\\s+${g}\\b)`,
+    );
+    if (declRe.test(out)) continue;
+    const callRe = new RegExp(`^([ \\t]*)${g}\\.([A-Za-z_$][A-Za-z0-9_$]*)\\(`, "gm");
+    out = out.replace(callRe, `$1typeof ${g} !== "undefined" && ${g}.$2(`);
+  }
+
   const hasUseClient = /^\s*["']use client["'];?/m.test(out);
   if (!hasUseClient && CLIENT_SIGNALS.test(out)) {
     out = `"use client";\n\n${out}`;
@@ -221,12 +231,88 @@ function transformClientAndEnv(source, relPath = "") {
   return out;
 }
 
+const STANDARD_WINDOW_PROPS = new Set([
+  "location",
+  "history",
+  "navigator",
+  "document",
+  "console",
+  "localStorage",
+  "sessionStorage",
+  "crypto",
+  "performance",
+  "screen",
+  "parent",
+  "top",
+  "self",
+  "opener",
+  "frames",
+  "innerWidth",
+  "innerHeight",
+  "outerWidth",
+  "outerHeight",
+  "scrollX",
+  "scrollY",
+  "pageXOffset",
+  "pageYOffset",
+  "devicePixelRatio",
+  "matchMedia",
+  "getComputedStyle",
+  "requestAnimationFrame",
+  "cancelAnimationFrame",
+  "setTimeout",
+  "clearTimeout",
+  "setInterval",
+  "clearInterval",
+  "addEventListener",
+  "removeEventListener",
+  "dispatchEvent",
+  "postMessage",
+  "open",
+  "close",
+  "alert",
+  "confirm",
+  "prompt",
+  "atob",
+  "btoa",
+  "fetch",
+  "URL",
+  "Image",
+  "Audio",
+  "Event",
+  "CustomEvent",
+  "scrollTo",
+  "scrollBy",
+  "print",
+  "focus",
+  "blur",
+  "getSelection",
+  "React",
+  "ReactDOM",
+  "__NEXT_DATA__",
+  "__REDUX_DEVTOOLS_EXTENSION__",
+  "__REDUX_DEVTOOLS_EXTENSION_COMPOSE__",
+]);
+
 const projectRoot = resolve(process.argv[2] ?? process.cwd());
 const files = await walk(projectRoot);
-for (const file of files) {
-  const original = await readFile(file, "utf8");
+const fileContents = await Promise.all(files.map((f) => readFile(f, "utf8")));
+const externalGlobalsSet = new Set();
+for (const content of fileContents) {
+  for (const m of content.matchAll(/\bwindow\.([A-Za-z_$][A-Za-z0-9_$]*)\b/g)) {
+    const name = m[1];
+    if (name && !STANDARD_WINDOW_PROPS.has(name)) {
+      externalGlobalsSet.add(name);
+    }
+  }
+}
+const externalGlobals = [...externalGlobalsSet];
+
+for (let idx = 0; idx < files.length; idx++) {
+  const file = files[idx];
+  const original = fileContents[idx];
   const relPath = relative(projectRoot, file).replace(/\\/g, "/");
-  const next = transformClientAndEnv(original, relPath);
+  const next = transformClientAndEnv(original, relPath, externalGlobals);
   if (next !== original) {
     await writeFile(file, next, "utf8");
   }
