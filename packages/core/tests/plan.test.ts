@@ -1170,4 +1170,42 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("never self-closes PascalCase React components like <Link> or <Input>", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-r2n-v36-"));
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "r2n-v36", version: "1.0.0", dependencies: { react: "^18.2.0" } }),
+      );
+      const original = [
+        'import { Link } from "react-router-dom";',
+        'import { Input, Button } from "semantic-ui-react";',
+        "export function Card() {",
+        "  return (",
+        "    <div>",
+        '      <Link to="/pricing">',
+        "        Change Pricing Plan",
+        "      </Link>",
+        "      <Input>",
+        "        <Button>Copy</Button>",
+        "      </Input>",
+        "    </div>",
+        "  );",
+        "}",
+      ].join("\n");
+      await writeFile(join(dir, "src", "Card.jsx"), original);
+
+      const r2 = await runCommand("node", [phase2, dir], { cwd: dir });
+      expect(r2.exitCode).toBe(0);
+      expect(r2.stdout).not.toContain("Fixed unclosed JSX void tag");
+
+      const after = await readFile(join(dir, "src", "Card.jsx"), "utf8");
+      expect(after).toBe(original);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
