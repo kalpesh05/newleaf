@@ -1,0 +1,53 @@
+# @kalpesh05/newleaf
+
+CLI for safe, verified upgrades and framework migrations for JavaScript and TypeScript projects.
+
+## Quickstart: Migrate React SPA → Next.js App Router
+
+Run from your existing React project directory (`--out-dir` creates a new folder so your original repo is untouched):
+
+```bash
+# 1. Generate the migration plan
+npx --yes --prefer-online @kalpesh05/newleaf@latest plan --target react-to-nextjs
+
+# 2. Apply all migration steps into a new directory
+npx --yes --prefer-online @kalpesh05/newleaf@latest apply --all --out-dir ../my-app-nextjs --skip-install
+
+# 3. Install, configure .env.local, build, and start
+cd ../my-app-nextjs
+npm install --legacy-peer-deps
+# Fill in any empty keys in .env.local (e.g. API_HOST, ENCRYPTION_KEY)
+npx next build
+npm start
+```
+
+## Common Commands
+
+```bash
+# Interactive wizard
+npx @kalpesh05/newleaf interactive
+
+# Pre-migration readiness audit (writes migration-audit.md)
+npx @kalpesh05/newleaf analyze
+
+# Scan dependencies, Node EOL, and advisories
+npx @kalpesh05/newleaf scan
+
+# Plan an upgrade (e.g. Node 22 or a migration pack)
+npx @kalpesh05/newleaf plan node@22
+npx @kalpesh05/newleaf plan --target react-to-nextjs
+
+# Preview changes without modifying disk
+npx @kalpesh05/newleaf apply --all --dry-run
+
+# Verify build/typecheck/lint/tests
+npx @kalpesh05/newleaf verify
+```
+
+## Reports Generated
+
+- `.newleaf/reports/plan.md` — Markdown implementation plan
+- `.newleaf/reports/plan.html` — Visual HTML plan report
+- `.newleaf/migration-parity.md` & `.newleaf/migration-parity.json` — Post-migration parity & optimization checklist
+
+For full documentation and pack details, see the [NewLeaf repository](https://github.com/kalpesh05/newleaf).
