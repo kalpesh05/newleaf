@@ -1244,4 +1244,43 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("preserves closing </img> on URL-based img tags when upgrading imported raster img tags", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-phase4-img-close-"));
+    try {
+      const phase4 = resolve(
+        __dirname,
+        "../../../packs/react-to-nextjs/transforms/phase4-optimize-and-parity.mjs",
+      );
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "app", dependencies: { next: "15.5.0", react: "18.3.1" } }),
+      );
+      await writeFile(
+        join(dir, "src", "Automation.jsx"),
+        [
+          'import sortIcon from "./sort.png";',
+          "export function Automation() {",
+          "  return (",
+          "    <div>",
+          "      <img src={sortIcon}></img>",
+          '      <img src="https://example.com/slack.png"></img>',
+          "    </div>",
+          "  );",
+          "}",
+        ].join("\n"),
+      );
+
+      const r4 = await runCommand("node", [phase4, dir], { cwd: dir });
+      expect(r4.exitCode).toBe(0);
+
+      const after = await readFile(join(dir, "src", "Automation.jsx"), "utf8");
+      expect(after).toContain('import Image from "next/image";');
+      expect(after).toContain('<Image src={sortIcon} alt="" />');
+      expect(after).toContain('<img src="https://example.com/slack.png"></img>');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

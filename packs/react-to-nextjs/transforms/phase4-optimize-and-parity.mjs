@@ -66,6 +66,11 @@ function findImgTags(source) {
       i = idx + 4;
       continue;
     }
+    const lineStart = source.lastIndexOf("\n", idx) + 1;
+    if (/\/\//.test(source.slice(lineStart, idx))) {
+      i = idx + 4;
+      continue;
+    }
     let j = idx + 4;
     let braceDepth = 0;
     let quote = null;
@@ -136,7 +141,7 @@ function upgradeImportedImgsToNextImage(source) {
       const hasAlt = /\balt=/.test(updatedAttrs);
       out += `<${imgTag} ${updatedAttrs.trimStart()}${hasAlt ? "" : ' alt=""'} />`;
     } else {
-      out += tag.raw;
+      out += source.slice(tag.start, tag.end);
     }
     cursor = tag.end;
   }
