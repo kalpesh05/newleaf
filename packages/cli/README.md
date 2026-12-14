@@ -50,4 +50,16 @@ npx @kalpesh05/newleaf verify
 - `.newleaf/reports/plan.html` — Visual HTML plan report
 - `.newleaf/migration-parity.md` & `.newleaf/migration-parity.json` — Post-migration parity & optimization checklist
 
-For full documentation and pack details, see the [NewLeaf repository](https://github.com/kalpesh05/newleaf).
+## For AI Agents & MCP
+
+NewLeaf supports machine-readable JSON output on all core commands and ships an MCP server (`newleaf-mcp`):
+
+```bash
+npx @kalpesh05/newleaf --json analyze
+npx @kalpesh05/newleaf --json scan
+npx @kalpesh05/newleaf --json plan --target react-to-nextjs
+npx @kalpesh05/newleaf --json apply --all --out-dir ../my-app-nextjs --skip-install
+npx @kalpesh05/newleaf --json verify
+```
+
+For full documentation and pack details, see the [NewLeaf repository](https://github.com/kalpesh05/newleaf) and [llms.txt](https://github.com/kalpesh05/newleaf/blob/main/llms.txt).

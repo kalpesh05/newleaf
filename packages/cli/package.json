@@ -1,13 +1,43 @@
 {
   "name": "@kalpesh05/newleaf",
-  "version": "0.0.40",
-  "description": "Safe, verified upgrades and migrations for legacy JavaScript and TypeScript projects",
+  "version": "0.0.41",
+  "description": "CLI for safe, verified JavaScript/TypeScript upgrades and migrations (React SPA to Next.js App Router, CRA to Vite, Express to NestJS, Node.js, codemods, MCP)",
+  "license": "MIT",
+  "keywords": [
+    "newleaf",
+    "react-to-nextjs",
+    "nextjs-migration",
+    "react-migration",
+    "cra-to-vite",
+    "nextjs",
+    "app-router",
+    "codemod",
+    "ast",
+    "migration",
+    "upgrade",
+    "dependency-upgrade",
+    "express-to-nestjs",
+    "react-19",
+    "mcp",
+    "cli",
+    "ai-agent"
+  ],
+  "homepage": "https://github.com/kalpesh05/newleaf#readme",
+  "bugs": {
+    "url": "https://github.com/kalpesh05/newleaf/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kalpesh05/newleaf.git",
+    "directory": "packages/cli"
+  },
   "type": "module",
   "bin": {
     "newleaf": "./dist/index.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md"
   ],
   "scripts": {
     "build": "tsup",

@@ -95,6 +95,14 @@ npx @kalpesh05/newleaf verify
 
 ---
 
+## For AI Agents & MCP
+
+- Use `--json` on `analyze`, `scan`, `plan`, `apply`, and `verify` for structured JSON output.
+- See [llms.txt](llms.txt) and [docs/llms.txt](docs/llms.txt) for machine-readable documentation indexing.
+- Use `packages/mcp` (`newleaf-mcp`) to expose scan, plan, apply, and verify tools over MCP.
+
+---
+
 ## Development
 
 ```bash

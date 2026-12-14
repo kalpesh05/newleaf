@@ -1,0 +1,17 @@
+# NewLeaf (@kalpesh05/newleaf)
+
+> Safe, verified upgrades and framework migrations for JavaScript and TypeScript projects (React SPA to Next.js App Router, CRA to Vite, Express to NestJS, Node.js upgrades, and AST codemods).
+
+## Install & Run (CLI)
+- `npx --yes --prefer-online @kalpesh05/newleaf@latest --json analyze`
+- `npx --yes --prefer-online @kalpesh05/newleaf@latest --json scan`
+- `npx --yes --prefer-online @kalpesh05/newleaf@latest --json plan --target react-to-nextjs`
+- `npx --yes --prefer-online @kalpesh05/newleaf@latest --json apply --all --out-dir ../migrated-app --skip-install`
+- `npx --yes --prefer-online @kalpesh05/newleaf@latest --json verify`
+
+## Documentation Index
+- [Repository README](README.md)
+- [CLI README](packages/cli/README.md)
+- [Full Docs Index](docs/llms.txt)
+- [Quickstart](docs/quickstart.md)
+- [React SPA to Next.js Guide](docs/guides/react-to-nextjs.md)

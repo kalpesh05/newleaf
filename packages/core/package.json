@@ -1,7 +1,28 @@
 {
   "name": "newleaf-core",
-  "version": "0.0.40",
-  "description": "Core engine for NewLeaf: safe, verified upgrades and migrations for JS/TS projects",
+  "version": "0.0.41",
+  "description": "Core engine for NewLeaf: safe, verified JS/TS upgrades, AST codemods, and framework migrations (React to Next.js, Vite, NestJS, Node.js)",
+  "license": "MIT",
+  "keywords": [
+    "newleaf",
+    "react-to-nextjs",
+    "nextjs-migration",
+    "codemod",
+    "ast",
+    "migration",
+    "upgrade",
+    "dependency-upgrade",
+    "ai-agent"
+  ],
+  "homepage": "https://github.com/kalpesh05/newleaf#readme",
+  "bugs": {
+    "url": "https://github.com/kalpesh05/newleaf/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kalpesh05/newleaf.git",
+    "directory": "packages/core"
+  },
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
