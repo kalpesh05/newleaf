@@ -214,12 +214,9 @@ function transformClientAndEnv(source, relPath = "", externalGlobals = []) {
         : `import { Joyride as ${defName} } from "react-joyride";`,
   );
 
-  // Guard statement-level external browser SDK global calls (discovered via window.<Global>)
+  // Guard statement-level external browser SDK global calls (discovered via window.<Global> or multi-file undeclared SDK calls)
   for (const g of externalGlobals) {
-    const declRe = new RegExp(
-      `\\b(?:import\\b[^;\\n]*\\b${g}\\b|(?:const|let|var|function|class)\\s+${g}\\b)`,
-    );
-    if (declRe.test(out)) continue;
+    if (isIdentDeclaredInFile(out, g)) continue;
     const callRe = new RegExp(`^([ \\t]*)${g}\\.([A-Za-z_$][A-Za-z0-9_$]*)\\(`, "gm");
     out = out.replace(callRe, `$1typeof ${g} !== "undefined" && ${g}.$2(`);
   }
@@ -294,16 +291,96 @@ const STANDARD_WINDOW_PROPS = new Set([
   "__REDUX_DEVTOOLS_EXTENSION_COMPOSE__",
 ]);
 
+const STANDARD_JS_GLOBALS_AND_KEYWORDS = new Set([
+  ...STANDARD_WINDOW_PROPS,
+  "window",
+  "Math",
+  "JSON",
+  "Object",
+  "Array",
+  "String",
+  "Number",
+  "Boolean",
+  "Date",
+  "RegExp",
+  "Error",
+  "Promise",
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "Symbol",
+  "Proxy",
+  "Reflect",
+  "Intl",
+  "Buffer",
+  "process",
+  "module",
+  "exports",
+  "require",
+  "global",
+  "globalThis",
+  "this",
+  "super",
+  "arguments",
+  "return",
+  "await",
+  "throw",
+  "new",
+  "typeof",
+  "void",
+  "delete",
+  "else",
+  "case",
+  "default",
+  "URLSearchParams",
+  "FormData",
+  "Blob",
+  "File",
+  "FileReader",
+  "Headers",
+  "Request",
+  "Response",
+  "WebSocket",
+  "XMLHttpRequest",
+  "MutationObserver",
+  "IntersectionObserver",
+  "ResizeObserver",
+]);
+
+function isIdentDeclaredInFile(content, ident) {
+  const declRe = new RegExp(
+    `\\b(?:import\\b[^;\\n]*\\b${ident}\\b|(?:const|let|var|function|class)\\s+${ident}\\b)|[({,]\\s*(?:\\.\\.\\.)?${ident}\\s*(?:[,):=]|$)|\\b${ident}\\s*=>`,
+  );
+  return declRe.test(content);
+}
+
 const projectRoot = resolve(process.argv[2] ?? process.cwd());
 const files = await walk(projectRoot);
 const fileContents = await Promise.all(files.map((f) => readFile(f, "utf8")));
 const externalGlobalsSet = new Set();
-for (const content of fileContents) {
+const undeclaredCallFiles = new Map();
+for (let idx = 0; idx < fileContents.length; idx++) {
+  const content = fileContents[idx];
   for (const m of content.matchAll(/\bwindow\.([A-Za-z_$][A-Za-z0-9_$]*)\b/g)) {
     const name = m[1];
     if (name && !STANDARD_WINDOW_PROPS.has(name)) {
       externalGlobalsSet.add(name);
     }
+  }
+  const seenInFile = new Set();
+  for (const m of content.matchAll(/^([ \t]*)([A-Za-z_$][A-Za-z0-9_$]*)\.[A-Za-z_$][A-Za-z0-9_$]*\(/gm)) {
+    const name = m[2];
+    if (!name || STANDARD_JS_GLOBALS_AND_KEYWORDS.has(name) || seenInFile.has(name)) continue;
+    seenInFile.add(name);
+    if (!isIdentDeclaredInFile(content, name)) {
+      undeclaredCallFiles.set(name, (undeclaredCallFiles.get(name) ?? 0) + 1);
+    }
+  }
+}
+for (const [name, count] of undeclaredCallFiles) {
+  if (count >= 2) {
+    externalGlobalsSet.add(name);
   }
 }
 const externalGlobals = [...externalGlobalsSet];

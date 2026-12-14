@@ -1329,9 +1329,14 @@ describe("planner", () => {
         [
           "export function onLogin(user) {",
           "  CustomWidget.identify(user.id);",
+          "  inlineChat.identify(user.id);",
           "  return process.env.SECRET_KEY;",
           "}",
         ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "Dashboard.js"),
+        ["export function onDashboard() {", '  inlineChat.chat("show");', "}"].join("\n"),
       );
       await writeFile(join(dir, ".env.local"), "SECRET_KEY=\n");
 
@@ -1351,6 +1356,11 @@ describe("planner", () => {
       expect(loginAfter).toContain(
         'typeof CustomWidget !== "undefined" && CustomWidget.identify(user.id);',
       );
+      expect(loginAfter).toContain(
+        'typeof inlineChat !== "undefined" && inlineChat.identify(user.id);',
+      );
+      const dashAfter = await readFile(join(dir, "src", "Dashboard.js"), "utf8");
+      expect(dashAfter).toContain('typeof inlineChat !== "undefined" && inlineChat.chat("show");');
 
       const r4 = await runCommand("node", [phase4, dir], { cwd: dir });
       expect(r4.exitCode).toBe(0);
