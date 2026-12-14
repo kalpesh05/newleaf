@@ -1208,4 +1208,40 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("ignores void tags inside regex literals and comments while still fixing later JSX void tags", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-r2n-v37-"));
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "r2n-v37", version: "1.0.0", dependencies: { react: "^18.2.0" } }),
+      );
+      await writeFile(
+        join(dir, "src", "Activity.jsx"),
+        [
+          "export function Activity({ text }) {",
+          '  const clean = text.replace(/<p>\\s*<br>\\s*<\\/p>/g, "");',
+          "  // <input unclosed comment",
+          "  return (",
+          "    <div>",
+          '      <img src="https://example.com/a.png">',
+          "      {clean}",
+          "    </div>",
+          "  );",
+          "}",
+        ].join("\n"),
+      );
+
+      const r2 = await runCommand("node", [phase2, dir], { cwd: dir });
+      expect(r2.exitCode).toBe(0);
+
+      const after = await readFile(join(dir, "src", "Activity.jsx"), "utf8");
+      expect(after).toContain("/<p>\\s*<br>\\s*<\\/p>/g");
+      expect(after).toContain('<img src="https://example.com/a.png" />');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

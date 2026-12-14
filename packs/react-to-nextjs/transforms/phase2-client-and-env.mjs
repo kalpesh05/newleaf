@@ -78,6 +78,7 @@ function fixPreExistingJsxAndImports(source, relPath) {
 
   // 2. Self-close unclosed lowercase HTML void tags in JSX (<img ...>, <br>, <hr>, <input ...>, etc.)
   // Never match PascalCase React components like <Link>, <Input>, <Col>, <Embed> (case-sensitive!)
+  // and skip comments, strings, and regex literals like /<p>\s*<br>\s*<\/p>/g
   if (/<(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)(?=[\s/>])/.test(out)) {
     let fixedVoid = "";
     let cursor = 0;
@@ -89,12 +90,25 @@ function fixPreExistingJsxAndImports(source, relPath) {
       const match = m.exec(out);
       if (!match) break;
       const idx = match.index;
+      const lineStart = out.lastIndexOf("\n", idx) + 1;
+      const lineBefore = out.slice(lineStart, idx);
+      // Skip if inside line comment, string literal, or regex literal on this line
+      const singleQuotes = (lineBefore.match(/(?<!\\)'/g) ?? []).length;
+      const doubleQuotes = (lineBefore.match(/(?<!\\)"/g) ?? []).length;
+      const backticks = (lineBefore.match(/(?<!\\)`/g) ?? []).length;
+      const inRegexOrComment =
+        /\/\//.test(lineBefore) ||
+        /(?:^|[=(:,[!?&|;\s])\/(?![/*])/.test(lineBefore);
+      if (singleQuotes % 2 === 1 || doubleQuotes % 2 === 1 || backticks % 2 === 1 || inRegexOrComment) {
+        i = idx + match[0].length;
+        continue;
+      }
       const tagName = match[1].toLowerCase();
       let j = idx + match[0].length;
       let braceDepth = 0;
       let quote = null;
       let foundClose = false;
-      while (j < out.length) {
+      while (j < out.length && j - idx < 2000) {
         const ch = out[j];
         if (quote) {
           if (ch === "\\" && j + 1 < out.length) {
@@ -124,7 +138,9 @@ function fixPreExistingJsxAndImports(source, relPath) {
         }
         j += 1;
       }
-      if (!foundClose) break;
+      if (!foundClose) {
+        i = idx + match[0].length;
+      }
     }
     if (voidFixedCount > 0) {
       fixedVoid += out.slice(cursor);
