@@ -67,13 +67,25 @@ function hasDefaultExportModifier(node: ts.Node): boolean {
   return modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
 }
 
+function hasExportModifier(node: ts.Node): boolean {
+  if (!ts.canHaveModifiers(node)) return false;
+  const modifiers = ts.getModifiers(node);
+  if (!modifiers) return false;
+  return modifiers.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+}
+
 function isTopLevelComponentStatement(
   stmt: ts.Statement,
-): { name: string; isDefault: boolean } | null {
+): { name: string; isDefault: boolean; isExported: boolean } | null {
   if (ts.isFunctionDeclaration(stmt) && stmt.name && /^[A-Z]/.test(stmt.name.text)) {
-    return { name: stmt.name.text, isDefault: hasDefaultExportModifier(stmt) };
+    return {
+      name: stmt.name.text,
+      isDefault: hasDefaultExportModifier(stmt),
+      isExported: hasExportModifier(stmt),
+    };
   }
   if (ts.isVariableStatement(stmt)) {
+    const isExported = hasExportModifier(stmt);
     for (const decl of stmt.declarationList.declarations) {
       if (
         ts.isIdentifier(decl.name) &&
@@ -81,11 +93,64 @@ function isTopLevelComponentStatement(
         decl.initializer &&
         (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer))
       ) {
-        return { name: decl.name.text, isDefault: false };
+        return { name: decl.name.text, isDefault: false, isExported };
       }
     }
   }
   return null;
+}
+
+function getModuleHelperDeclNames(
+  stmt: ts.Statement,
+): { names: string[]; isExported: boolean } | null {
+  if (ts.isFunctionDeclaration(stmt) && stmt.name && !/^[A-Z]/.test(stmt.name.text)) {
+    return { names: [stmt.name.text], isExported: hasExportModifier(stmt) };
+  }
+  if (ts.isVariableStatement(stmt)) {
+    const names: string[] = [];
+    for (const decl of stmt.declarationList.declarations) {
+      if (ts.isIdentifier(decl.name)) {
+        names.push(decl.name.text);
+      }
+    }
+    if (names.length > 0) {
+      return { names, isExported: hasExportModifier(stmt) };
+    }
+  }
+  return null;
+}
+
+function collectReferencedIdentifiers(node: ts.Node): Set<string> {
+  const refs = new Set<string>();
+  function visit(n: ts.Node): void {
+    if (ts.isIdentifier(n)) {
+      const parent = n.parent;
+      const isPropAccessName = ts.isPropertyAccessExpression(parent) && parent.name === n;
+      const isDeclName =
+        (ts.isVariableDeclaration(parent) && parent.name === n) ||
+        (ts.isFunctionDeclaration(parent) && parent.name === n) ||
+        (ts.isParameter(parent) && parent.name === n) ||
+        (ts.isPropertyAssignment(parent) && parent.name === n);
+      if (!isPropAccessName && !isDeclName) {
+        refs.add(n.text);
+      }
+    }
+    ts.forEachChild(n, visit);
+  }
+  visit(node);
+  return refs;
+}
+
+function hasZeroParseDiagnostics(filePath: string, content: string): boolean {
+  const sf = ts.createSourceFile(
+    filePath,
+    content,
+    ts.ScriptTarget.Latest,
+    true,
+    getScriptKind(filePath),
+  );
+  const sfDiag = sf as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] };
+  return (sfDiag.parseDiagnostics ?? []).length === 0;
 }
 
 function stripUseClientDirective(source: string): string {
@@ -147,8 +212,16 @@ export async function splitMultiComponentFile(
     stmt: ts.Statement;
     name: string;
     isDefault: boolean;
+    isExported: boolean;
     text: string;
     hasClientSignals: boolean;
+  }[] = [];
+  const helperDecls: {
+    stmt: ts.Statement;
+    names: string[];
+    isExported: boolean;
+    text: string;
+    refs: Set<string>;
   }[] = [];
 
   for (const stmt of sf.statements) {
@@ -167,8 +240,20 @@ export async function splitMultiComponentFile(
         stmt,
         name: compInfo.name,
         isDefault: compInfo.isDefault,
+        isExported: compInfo.isExported,
         text,
         hasClientSignals: CLIENT_SIGNALS.test(text),
+      });
+      continue;
+    }
+    const helperInfo = getModuleHelperDeclNames(stmt);
+    if (helperInfo) {
+      helperDecls.push({
+        stmt,
+        names: helperInfo.names,
+        isExported: helperInfo.isExported,
+        text: source.slice(stmt.getStart(sf), stmt.getEnd()),
+        refs: collectReferencedIdentifiers(stmt),
       });
     }
   }
@@ -197,10 +282,32 @@ export async function splitMultiComponentFile(
     return { changed: false, writtenFiles: [] };
   }
 
-  const extractSet = new Set(extractable.map((c) => c.stmt));
-  const extractedNames = extractable.map((c) => c.name);
+  // Rule (3): AST free-variable analysis — transitively include module-level helpers/constants used by extracted components
+  const movedHelperStmts = new Set<ts.Statement>();
+  const neededRefs = new Set<string>();
+  for (const comp of extractable) {
+    for (const r of collectReferencedIdentifiers(comp.stmt)) {
+      neededRefs.add(r);
+    }
+  }
+  let added = true;
+  while (added) {
+    added = false;
+    for (const h of helperDecls) {
+      if (movedHelperStmts.has(h.stmt)) continue;
+      if (h.names.some((n) => neededRefs.has(n))) {
+        movedHelperStmts.add(h.stmt);
+        added = true;
+        for (const r of h.refs) neededRefs.add(r);
+      }
+    }
+  }
 
-  // Build parent file by removing extracted statements and adding import from ./<base>.client
+  const extractSet = new Set([...extractable.map((c) => c.stmt), ...movedHelperStmts]);
+  const extractedNames = extractable.map((c) => c.name);
+  const movedHelpersList = helperDecls.filter((h) => movedHelperStmts.has(h.stmt));
+
+  // Build parent file by removing extracted statements and adding import/export parity from ./<base>.client
   const chunks: string[] = [];
   let cursor = 0;
   for (const stmt of sf.statements) {
@@ -215,8 +322,35 @@ export async function splitMultiComponentFile(
     .replace(/\n{3,}/g, "\n\n")
     .trimStart();
 
+  const remainingRefs = new Set<string>();
+  const remainingSf = ts.createSourceFile(
+    normalizedRel,
+    parentOut,
+    ts.ScriptTarget.Latest,
+    true,
+    getScriptKind(normalizedRel),
+  );
+  for (const r of collectReferencedIdentifiers(remainingSf)) {
+    remainingRefs.add(r);
+  }
+  const sharedMovedHelperNames = movedHelpersList
+    .flatMap((h) => h.names)
+    .filter((n) => remainingRefs.has(n));
+
+  const clientImportNames = [...new Set([...extractedNames, ...sharedMovedHelperNames])];
+  const exportedExtractedNames = [
+    ...extractable.filter((c) => c.isExported).map((c) => c.name),
+    ...movedHelpersList.filter((h) => h.isExported).flatMap((h) => h.names),
+  ];
+
   const clientImportSpec = `./${basename(baseNoExt)}.client`;
-  const clientImportLine = `import { ${extractedNames.join(", ")} } from "${clientImportSpec}";\n`;
+  const clientImportLine = `import { ${clientImportNames.join(", ")} } from "${clientImportSpec}";\n`;
+  // Rule (2): Preserve export parity for any exported symbols moved into *.client
+  const clientReexportLine =
+    exportedExtractedNames.length > 0
+      ? `export { ${exportedExtractedNames.join(", ")} } from "${clientImportSpec}";\n`
+      : "";
+  const clientLinkBlock = `${clientImportLine}${clientReexportLine}`;
 
   // Insert client import after existing imports
   const lastImport = [...sf.statements].filter((s) => ts.isImportDeclaration(s)).pop();
@@ -234,12 +368,12 @@ export async function splitMultiComponentFile(
       .pop();
     if (parentLastImport) {
       const insertPos = parentLastImport.getEnd();
-      parentOut = `${parentWithoutUseClient.slice(0, insertPos)}\n${clientImportLine}${parentWithoutUseClient.slice(insertPos)}`;
+      parentOut = `${parentWithoutUseClient.slice(0, insertPos)}\n${clientLinkBlock}${parentWithoutUseClient.slice(insertPos)}`;
     } else {
-      parentOut = `${clientImportLine}\n${parentWithoutUseClient}`;
+      parentOut = `${clientLinkBlock}\n${parentWithoutUseClient}`;
     }
   } else {
-    parentOut = `${clientImportLine}\n${stripUseClientDirective(parentOut)}`;
+    parentOut = `${clientLinkBlock}\n${stripUseClientDirective(parentOut)}`;
   }
 
   // Prune unused React hook imports from parent if they were only used by extracted components
@@ -288,12 +422,24 @@ export async function splitMultiComponentFile(
   if (typeTexts.length > 0) {
     clientBodyParts.push(typeTexts.join("\n\n"));
   }
+  if (movedHelpersList.length > 0) {
+    clientBodyParts.push(movedHelpersList.map((h) => ensureExportKeyword(h.text)).join("\n\n"));
+  }
   clientBodyParts.push(extractable.map((c) => ensureExportKeyword(c.text)).join("\n\n"));
   const clientOut = `${clientHeader}${clientBodyParts.join("\n\n")}\n`;
+  const finalParentOut = `${parentOut.trimEnd()}\n`;
+
+  // Rule (4): Gate split on AST/JSX parse check before writing
+  if (
+    !hasZeroParseDiagnostics(normalizedRel, finalParentOut) ||
+    !hasZeroParseDiagnostics(clientRel, clientOut)
+  ) {
+    return { changed: false, writtenFiles: [] };
+  }
 
   await mkdir(dirname(clientAbs), { recursive: true });
   await writeFile(clientAbs, clientOut, "utf8");
-  await writeFile(absFile, `${parentOut.trimEnd()}\n`, "utf8");
+  await writeFile(absFile, finalParentOut, "utf8");
 
   return {
     changed: true,

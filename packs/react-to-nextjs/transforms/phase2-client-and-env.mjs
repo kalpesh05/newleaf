@@ -76,14 +76,14 @@ function fixPreExistingJsxAndImports(source, relPath) {
     console.log(`[newleaf] Fixed duplicate import specifier in ${relPath}`);
   }
 
-  // 2. Self-close unclosed HTML void tags in JSX (<img ...>, <br>, <hr>, <input ...>)
-  if (/<(?:img|br|hr|input)\b/i.test(out)) {
+  // 2. Self-close unclosed HTML void tags in JSX (<img ...>, <br>, <hr>, <input ...>, etc.)
+  if (/<(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)\b/i.test(out)) {
     let fixedVoid = "";
     let cursor = 0;
     let i = 0;
     let voidFixedCount = 0;
     while (i < out.length) {
-      const m = /<(img|br|hr|input)(?=[\s/>])/gi;
+      const m = /<(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)(?=[\s/>])/gi;
       m.lastIndex = i;
       const match = m.exec(out);
       if (!match) break;

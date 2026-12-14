@@ -9,6 +9,7 @@ import {
   FakeLlmProvider,
   renderPlanTerminal,
   runPlan,
+  runRefactorGate,
   splitMultiComponentFile,
   type UpgradeStep,
 } from "../src/index.js";
@@ -333,5 +334,54 @@ export default function Monolith() {
     expect(pkgAfter).toContain('"name":"app"');
     const counter = await readFile(join(root, "src", "CounterButton.tsx"), "utf8");
     expect(counter.startsWith('"use client";')).toBe(true);
+  });
+
+  it("preserves export parity and moves free-variable constants/helpers during component splitting (Rules 2, 3, 4)", async () => {
+    const root = await makeTempProject("split-parity");
+    await mkdir(join(root, "src"), { recursive: true });
+    await writeFile(
+      join(root, "src", "Widget.tsx"),
+      `import React, { useState } from "react";
+
+const BADGE_LABEL = "Active";
+function formatBadge(n: number) {
+  return \`\${BADGE_LABEL}: \${String(n)}\`;
+}
+
+export function InteractiveCounter() {
+  const [count, setCount] = useState(0);
+  return <button onClick={() => setCount(count + 1)}>{formatBadge(count)}</button>;
+}
+
+export default function Widget() {
+  return (
+    <section>
+      <h1>{BADGE_LABEL}</h1>
+      <InteractiveCounter />
+    </section>
+  );
+}
+`,
+      "utf8",
+    );
+
+    const res = await splitMultiComponentFile(root, "src/Widget.tsx", true);
+    expect(res.changed).toBe(true);
+    expect(res.writtenFiles).toEqual(["src/Widget.tsx", "src/Widget.client.tsx"]);
+
+    const parent = await readFile(join(root, "src", "Widget.tsx"), "utf8");
+    const client = await readFile(join(root, "src", "Widget.client.tsx"), "utf8");
+
+    // Rule (2): Export parity preserved
+    expect(parent).toContain('export { InteractiveCounter } from "./Widget.client";');
+    // Rule (3): Free-variable constant & helper moved and imported cleanly
+    expect(client).toContain("BADGE_LABEL");
+    expect(client).toContain("function formatBadge");
+    expect(parent).toContain("BADGE_LABEL");
+
+    // Rule (4): Gate passes with zero parse errors
+    const gate = await runRefactorGate(root, res.writtenFiles);
+    expect(gate.ok).toBe(true);
+    expect(gate.syntaxIssues).toEqual([]);
   });
 });

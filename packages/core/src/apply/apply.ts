@@ -26,7 +26,7 @@ import {
 } from "./git.js";
 import { loadApplyState, saveApplyState, type StepProgress } from "./state.js";
 import { applyRefactorTargets } from "./component-splitter.js";
-import { runTransform, updatePackageJsonDeps } from "./transforms.js";
+import { runRefactorGate, runTransform, updatePackageJsonDeps } from "./transforms.js";
 
 function slugify(input: string): string {
   return input
@@ -274,6 +274,14 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
     const actionKey = `transform:${transform.id}`;
     if (progress.completedActions.includes(actionKey)) continue;
     await runTransform(root, step, transform, options.logger);
+    const transformGate = await runRefactorGate(root, undefined, options.logger);
+    if (!transformGate.ok) {
+      for (const issue of transformGate.syntaxIssues) {
+        options.logger?.warn(
+          `[gate] Parse issue after ${transform.id} in ${issue.file}:${String(issue.line)}: ${issue.message}`,
+        );
+      }
+    }
     const sha = await commitAll(
       root,
       `newleaf(${step.id}): transform ${transform.id}`,
@@ -296,6 +304,17 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
       ...(options.logger !== undefined ? { logger: options.logger } : {}),
     });
     if (refactored.length > 0) {
+      const refactorGate = await runRefactorGate(root, refactored, options.logger);
+      if (!refactorGate.ok) {
+        for (const issue of refactorGate.syntaxIssues) {
+          options.logger?.warn(
+            `[gate] Parse issue in refactored ${issue.file}:${String(issue.line)}: ${issue.message}`,
+          );
+        }
+        for (const undefErr of refactorGate.eslintUndefinedErrors) {
+          options.logger?.warn(`[gate] ESLint no-undef: ${undefErr}`);
+        }
+      }
       const sha = await commitAll(
         root,
         `newleaf(${step.id}): refactor ${String(refactored.length)} component(s) for ${step.packId}`,

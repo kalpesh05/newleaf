@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import semver from "semver";
 import type { Logger } from "../logger.js";
 import { runCommand } from "../run-command.js";
+import { scanSourceSyntaxIssues, type SourceSyntaxIssue } from "../scan/syntax-preflight.js";
 import type { TransformRef, UpgradeStep } from "../types.js";
 
 export interface TransformExecutionResult {
@@ -147,4 +148,57 @@ export async function runTransform(
   }
 
   return { changedFiles: [], notes: [`Skipped unsupported transform ${transform.id}`] };
+}
+
+export interface RefactorGateResult {
+  ok: boolean;
+  syntaxIssues: SourceSyntaxIssue[];
+  eslintUndefinedErrors: string[];
+}
+
+/**
+ * Rule (4): Gates transforms and component splits on a TypeScript/JSX parse check
+ * and an ESLint `no-undef` check (when a local eslint binary is installed).
+ */
+export async function runRefactorGate(
+  projectRoot: string,
+  targetFiles?: string[],
+  logger?: Logger,
+): Promise<RefactorGateResult> {
+  const allSyntaxIssues = await scanSourceSyntaxIssues(projectRoot);
+  const fileSet =
+    targetFiles && targetFiles.length > 0
+      ? new Set(targetFiles.map((f) => f.replace(/\\/g, "/")))
+      : undefined;
+  const syntaxIssues = fileSet
+    ? allSyntaxIssues.filter((i) => fileSet.has(i.file))
+    : allSyntaxIssues;
+
+  const eslintUndefinedErrors: string[] = [];
+  const eslintBin = resolve(projectRoot, "node_modules", ".bin", "eslint");
+  const jsFiles = (targetFiles ?? []).filter((f) => /\.(js|jsx|ts|tsx)$/.test(f)).slice(0, 50);
+  if (jsFiles.length > 0 && (await exists(eslintBin))) {
+    const res = await runCommand(
+      eslintBin,
+      ["--no-eslintrc", "--rule", "no-undef: error", ...jsFiles],
+      {
+        cwd: projectRoot,
+        ...(logger !== undefined ? { logger } : {}),
+      },
+    );
+    if (res.exitCode !== 0) {
+      const combined = `${res.stdout}\n${res.stderr}`.trim();
+      for (const line of combined.split(/\r?\n/)) {
+        if (/\bno-undef\b/.test(line)) {
+          eslintUndefinedErrors.push(line.trim());
+        }
+      }
+    }
+  }
+
+  return {
+    ok: syntaxIssues.length === 0 && eslintUndefinedErrors.length === 0,
+    syntaxIssues,
+    eslintUndefinedErrors,
+  };
 }
