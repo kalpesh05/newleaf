@@ -221,6 +221,17 @@ function transformClientAndEnv(source, relPath = "", externalGlobals = []) {
     out = out.replace(callRe, `$1typeof ${g} !== "undefined" && ${g}.$2(`);
   }
 
+  // Migrate legacy UNSAFE_componentWillMount / componentWillMount -> componentDidMount when safe (no existing componentDidMount)
+  if (
+    /\b(?:UNSAFE_)?componentWillMount\s*\(\s*\)\s*\{/.test(out) &&
+    !/\bcomponentDidMount\s*\(/.test(out)
+  ) {
+    out = out.replace(
+      /^([ \t]*)(?:UNSAFE_)?componentWillMount\s*\(\s*\)\s*\{/gm,
+      "$1componentDidMount() {",
+    );
+  }
+
   const hasUseClient = /^\s*["']use client["'];?/m.test(out);
   if (!hasUseClient && CLIENT_SIGNALS.test(out)) {
     out = `"use client";\n\n${out}`;

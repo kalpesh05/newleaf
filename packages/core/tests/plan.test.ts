@@ -1406,4 +1406,50 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("migrates UNSAFE_componentWillMount to componentDidMount when no componentDidMount exists", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-unsafe-willmount-"));
+    try {
+      const phase2 = resolve(
+        __dirname,
+        "../../../packs/react-to-nextjs/transforms/phase2-client-and-env.mjs",
+      );
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "src", "LegacyA.jsx"),
+        [
+          "import React, { Component } from 'react';",
+          "export class LegacyA extends Component {",
+          "  UNSAFE_componentWillMount() {",
+          "    this.init();",
+          "  }",
+          "  render() { return <div />; }",
+          "}",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "LegacyB.jsx"),
+        [
+          "import React, { Component } from 'react';",
+          "export class LegacyB extends Component {",
+          "  UNSAFE_componentWillMount() { this.a(); }",
+          "  componentDidMount() { this.b(); }",
+          "  render() { return <div />; }",
+          "}",
+        ].join("\n"),
+      );
+
+      const r2 = await runCommand("node", [phase2, dir], { cwd: dir });
+      expect(r2.exitCode).toBe(0);
+
+      const afterA = await readFile(join(dir, "src", "LegacyA.jsx"), "utf8");
+      expect(afterA).toContain("componentDidMount() {");
+      expect(afterA).not.toContain("UNSAFE_componentWillMount");
+
+      const afterB = await readFile(join(dir, "src", "LegacyB.jsx"), "utf8");
+      expect(afterB).toContain("UNSAFE_componentWillMount() { this.a(); }");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
