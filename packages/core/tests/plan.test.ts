@@ -1452,4 +1452,37 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("migrates legacy string refs and this.refs in class components to callback refs", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-string-refs-"));
+    try {
+      const phase2 = resolve(
+        __dirname,
+        "../../../packs/react-to-nextjs/transforms/phase2-client-and-env.mjs",
+      );
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "src", "Workspace.jsx"),
+        [
+          "import React, { Component } from 'react';",
+          "export class Workspace extends Component {",
+          "  measure() { return this.refs.overlay.clientWidth; }",
+          "  render() { return <div ref=\"overlay\"><input ref='search' /></div>; }",
+          "}",
+        ].join("\n"),
+      );
+
+      const r2 = await runCommand("node", [phase2, dir], { cwd: dir });
+      expect(r2.exitCode).toBe(0);
+
+      const after = await readFile(join(dir, "src", "Workspace.jsx"), "utf8");
+      expect(after).not.toMatch(/\bref=["']overlay["']/);
+      expect(after).not.toMatch(/\bref=["']search["']/);
+      expect(after).toContain("if (!this._nlRefs) this._nlRefs = {}; this._nlRefs.overlay = el;");
+      expect(after).toContain("if (!this._nlRefs) this._nlRefs = {}; this._nlRefs.search = el;");
+      expect(after).toContain("(this._nlRefs || {}).overlay.clientWidth");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -232,6 +232,18 @@ function transformClientAndEnv(source, relPath = "", externalGlobals = []) {
     );
   }
 
+  // Migrate legacy string refs (ref="name" / this.refs.name) in class components for React 18/19 compatibility
+  if (
+    /\bextends\s+(?:React\.)?(?:Component|PureComponent)\b/.test(out) &&
+    (/\bref=["'][A-Za-z_$][A-Za-z0-9_$]*["']/.test(out) || /\bthis\.refs\b/.test(out))
+  ) {
+    out = out.replace(
+      /\bref=["']([A-Za-z_$][A-Za-z0-9_$]*)["']/g,
+      "ref={(el) => { if (!this._nlRefs) this._nlRefs = {}; this._nlRefs.$1 = el; }}",
+    );
+    out = out.replace(/\bthis\.refs\b/g, "(this._nlRefs || {})");
+  }
+
   const hasUseClient = /^\s*["']use client["'];?/m.test(out);
   if (!hasUseClient && CLIENT_SIGNALS.test(out)) {
     out = `"use client";\n\n${out}`;
