@@ -722,9 +722,9 @@ describe("planner", () => {
       expect((await runCommand("node", [phase2, dir], { cwd: dir })).exitCode).toBe(0);
       expect((await runCommand("node", [phase3, dir], { cwd: dir })).exitCode).toBe(0);
 
-      const nextConfig = await readFile(join(dir, "next.config.mjs"), "utf8");
-      expect(nextConfig).toContain("async rewrites()");
-      expect(nextConfig).toContain("http://localhost:5000");
+      const apiProxy = await readFile(join(dir, "app", "api", "[...path]", "route.js"), "utf8");
+      expect(apiProxy).toContain("http://localhost:5000");
+      expect(apiProxy).toContain("rewriteSetCookieForHttp");
 
       const guardFile = await readFile(join(dir, "src", "RequireAuth.jsx"), "utf8");
       expect(guardFile).toContain('typeof localStorage !== "undefined" && localStorage.setItem(');
@@ -1509,6 +1509,32 @@ describe("planner", () => {
       expect(nextConfig).toContain("optimizePackageImports");
       expect(nextConfig).toContain("react-icons");
       expect(nextConfig).toContain("lodash");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("scaffolds cookie-rewriting app/api/[...path]/route.js proxy when API_HOST is detected", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-api-proxy-"));
+    try {
+      const phase1 = resolve(
+        __dirname,
+        "../../../packs/react-to-nextjs/transforms/phase1-foundation.mjs",
+      );
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "app", dependencies: { react: "18.3.1" } }),
+      );
+      await writeFile(join(dir, "src", "api.js"), "export const host = process.env.API_HOST;\n");
+
+      const r1 = await runCommand("node", [phase1, dir], { cwd: dir });
+      expect(r1.exitCode).toBe(0);
+
+      const routeJs = await readFile(join(dir, "app", "api", "[...path]", "route.js"), "utf8");
+      expect(routeJs).toContain("rewriteSetCookieForHttp");
+      expect(routeJs).toContain("getSetCookie");
+      expect(routeJs).toContain("export const POST = handler;");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

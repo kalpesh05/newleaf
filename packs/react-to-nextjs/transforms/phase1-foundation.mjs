@@ -158,14 +158,154 @@ if (!hasNextConfig) {
     optimizePkgs.length > 0
       ? `\n  experimental: {\n    optimizePackageImports: ${JSON.stringify(optimizePkgs)},\n  },`
       : "";
-  const rewritesBlock = hasApiProxy
-    ? `\n  async rewrites() {\n    const apiTarget = process.env.API_HOST || process.env.BACKEND_URL || process.env.NEXT_PUBLIC_API_HOST || ${JSON.stringify(proxyTarget)};\n    if (!apiTarget || !/^https?:\\/\\//.test(apiTarget)) return [];\n    return [{ source: "/api/:path*", destination: \`\${apiTarget.replace(/\\/$/, "")}/api/:path*\` }];\n  },`
-    : "";
   await writeFile(
     join(projectRoot, "next.config.mjs"),
-    `/** @type {import("next").NextConfig} */\nconst nextConfig = {\n  // Preserves existing <img> behavior; remove once migrated to next/image\n  images: { unoptimized: true },${experimentalBlock}${envBlock}${rewritesBlock}\n};\n\nexport default nextConfig;\n`,
+    `/** @type {import("next").NextConfig} */\nconst nextConfig = {\n  // Preserves existing <img> behavior; remove once migrated to next/image\n  images: { unoptimized: true },${experimentalBlock}${envBlock}\n};\n\nexport default nextConfig;\n`,
     "utf8",
   );
+}
+
+// 2b. Scaffold cookie-safe /api/[...path] proxy route when API_HOST / BACKEND_URL / proxy is detected
+if (hasApiProxy) {
+  const apiProxyDir = join(projectRoot, "app", "api", "[...path]");
+  const apiProxyTs = join(apiProxyDir, "route.ts");
+  const apiProxyJs = join(apiProxyDir, "route.js");
+  if (!(await exists(apiProxyTs)) && !(await exists(apiProxyJs))) {
+    await mkdir(apiProxyDir, { recursive: true });
+    const useTsApi = await exists(join(projectRoot, "tsconfig.json"));
+    const proxyCode = useTsApi
+      ? `export const dynamic = "force-dynamic";
+
+const FALLBACK_TARGET = ${JSON.stringify(proxyTarget)};
+
+function rewriteSetCookieForHttp(cookie: string): string {
+  return cookie
+    .replace(/;\\s*Domain=[^;]*/gi, "")
+    .replace(/;\\s*Secure(?=\\s*;|$)/gi, "")
+    .replace(/;\\s*SameSite=None/gi, "; SameSite=Lax");
+}
+
+async function handler(
+  req: Request,
+  context: { params: Promise<{ path?: string[] }> },
+): Promise<Response> {
+  const apiTarget =
+    process.env.API_HOST ||
+    process.env.BACKEND_URL ||
+    process.env.NEXT_PUBLIC_API_HOST ||
+    FALLBACK_TARGET;
+  if (!apiTarget || !/^https?:\\/\\//.test(apiTarget)) {
+    return Response.json({ error: "API_HOST is not configured" }, { status: 500 });
+  }
+  const { path = [] } = await context.params;
+  const incomingUrl = new URL(req.url);
+  const targetUrl = \`\${apiTarget.replace(/\\/$/, "")}/api/\${path.join("/")}\${incomingUrl.search}\`;
+
+  const headers = new Headers(req.headers);
+  headers.delete("host");
+  headers.delete("connection");
+  headers.delete("content-length");
+
+  const hasBody = req.method !== "GET" && req.method !== "HEAD";
+  const upstream = await fetch(targetUrl, {
+    method: req.method,
+    headers,
+    ...(hasBody ? { body: await req.arrayBuffer() } : {}),
+    redirect: "manual",
+  });
+
+  const resHeaders = new Headers(upstream.headers);
+  resHeaders.delete("content-encoding");
+  resHeaders.delete("content-length");
+
+  const isLocalHttp = incomingUrl.protocol === "http:";
+  const getSetCookie = (upstream.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
+  if (isLocalHttp && typeof getSetCookie === "function") {
+    const cookies = getSetCookie.call(upstream.headers);
+    if (cookies.length > 0) {
+      resHeaders.delete("set-cookie");
+      for (const c of cookies) {
+        resHeaders.append("set-cookie", rewriteSetCookieForHttp(c));
+      }
+    }
+  }
+
+  return new Response(upstream.body, { status: upstream.status, headers: resHeaders });
+}
+
+export const GET = handler;
+export const POST = handler;
+export const PUT = handler;
+export const PATCH = handler;
+export const DELETE = handler;
+export const HEAD = handler;
+export const OPTIONS = handler;
+`
+      : `export const dynamic = "force-dynamic";
+
+const FALLBACK_TARGET = ${JSON.stringify(proxyTarget)};
+
+function rewriteSetCookieForHttp(cookie) {
+  return cookie
+    .replace(/;\\s*Domain=[^;]*/gi, "")
+    .replace(/;\\s*Secure(?=\\s*;|$)/gi, "")
+    .replace(/;\\s*SameSite=None/gi, "; SameSite=Lax");
+}
+
+async function handler(req, context) {
+  const apiTarget =
+    process.env.API_HOST ||
+    process.env.BACKEND_URL ||
+    process.env.NEXT_PUBLIC_API_HOST ||
+    FALLBACK_TARGET;
+  if (!apiTarget || !/^https?:\\/\\//.test(apiTarget)) {
+    return Response.json({ error: "API_HOST is not configured" }, { status: 500 });
+  }
+  const { path = [] } = await context.params;
+  const incomingUrl = new URL(req.url);
+  const targetUrl = \`\${apiTarget.replace(/\\/$/, "")}/api/\${path.join("/")}\${incomingUrl.search}\`;
+
+  const headers = new Headers(req.headers);
+  headers.delete("host");
+  headers.delete("connection");
+  headers.delete("content-length");
+
+  const hasBody = req.method !== "GET" && req.method !== "HEAD";
+  const upstream = await fetch(targetUrl, {
+    method: req.method,
+    headers,
+    ...(hasBody ? { body: await req.arrayBuffer() } : {}),
+    redirect: "manual",
+  });
+
+  const resHeaders = new Headers(upstream.headers);
+  resHeaders.delete("content-encoding");
+  resHeaders.delete("content-length");
+
+  const isLocalHttp = incomingUrl.protocol === "http:";
+  if (isLocalHttp && typeof upstream.headers.getSetCookie === "function") {
+    const cookies = upstream.headers.getSetCookie();
+    if (cookies.length > 0) {
+      resHeaders.delete("set-cookie");
+      for (const c of cookies) {
+        resHeaders.append("set-cookie", rewriteSetCookieForHttp(c));
+      }
+    }
+  }
+
+  return new Response(upstream.body, { status: upstream.status, headers: resHeaders });
+}
+
+export const GET = handler;
+export const POST = handler;
+export const PUT = handler;
+export const PATCH = handler;
+export const DELETE = handler;
+export const HEAD = handler;
+export const OPTIONS = handler;
+`;
+    await writeFile(useTsApi ? apiProxyTs : apiProxyJs, proxyCode, "utf8");
+  }
 }
 
 // Copy .env -> .env.local if .env exists and .env.local is missing, or write .env.local.example
