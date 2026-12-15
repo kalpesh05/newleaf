@@ -128,18 +128,42 @@ const hasNextConfig =
 const proxyTarget = typeof pkg?.proxy === "string" ? pkg.proxy.trim() : "";
 const hasApiProxy =
   Boolean(proxyTarget) || detectedEnvKeys.has("API_HOST") || detectedEnvKeys.has("BACKEND_URL");
+const BARREL_OPTIMIZE_PACKAGES = [
+  "react-icons",
+  "lodash",
+  "lodash-es",
+  "semantic-ui-react",
+  "@mui/material",
+  "@mui/icons-material",
+  "antd",
+  "@ant-design/icons",
+  "lucide-react",
+  "date-fns",
+  "recharts",
+  "@chakra-ui/react",
+];
+
 if (!hasNextConfig) {
   const sortedEnvKeys = [...detectedEnvKeys].sort();
   const envBlock =
     sortedEnvKeys.length > 0
       ? `\n  env: {\n${sortedEnvKeys.map((k) => `    ${k}: process.env.${k} ?? "",`).join("\n")}\n  },`
       : "";
+  const allDeps = {
+    ...(pkg?.dependencies && typeof pkg.dependencies === "object" ? pkg.dependencies : {}),
+    ...(pkg?.devDependencies && typeof pkg.devDependencies === "object" ? pkg.devDependencies : {}),
+  };
+  const optimizePkgs = BARREL_OPTIMIZE_PACKAGES.filter((p) => Boolean(allDeps[p]));
+  const experimentalBlock =
+    optimizePkgs.length > 0
+      ? `\n  experimental: {\n    optimizePackageImports: ${JSON.stringify(optimizePkgs)},\n  },`
+      : "";
   const rewritesBlock = hasApiProxy
     ? `\n  async rewrites() {\n    const apiTarget = process.env.API_HOST || process.env.BACKEND_URL || process.env.NEXT_PUBLIC_API_HOST || ${JSON.stringify(proxyTarget)};\n    if (!apiTarget || !/^https?:\\/\\//.test(apiTarget)) return [];\n    return [{ source: "/api/:path*", destination: \`\${apiTarget.replace(/\\/$/, "")}/api/:path*\` }];\n  },`
     : "";
   await writeFile(
     join(projectRoot, "next.config.mjs"),
-    `/** @type {import("next").NextConfig} */\nconst nextConfig = {\n  // Preserves existing <img> behavior; remove once migrated to next/image\n  images: { unoptimized: true },${envBlock}${rewritesBlock}\n};\n\nexport default nextConfig;\n`,
+    `/** @type {import("next").NextConfig} */\nconst nextConfig = {\n  // Preserves existing <img> behavior; remove once migrated to next/image\n  images: { unoptimized: true },${experimentalBlock}${envBlock}${rewritesBlock}\n};\n\nexport default nextConfig;\n`,
     "utf8",
   );
 }

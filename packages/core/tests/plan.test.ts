@@ -1485,4 +1485,32 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("configures experimental.optimizePackageImports in next.config.mjs for detected heavy barrel packages", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-optimize-imports-"));
+    try {
+      const phase1 = resolve(
+        __dirname,
+        "../../../packs/react-to-nextjs/transforms/phase1-foundation.mjs",
+      );
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "app",
+          dependencies: { react: "18.3.1", "react-icons": "^5.0.0", lodash: "^4.17.21" },
+        }),
+      );
+
+      const r1 = await runCommand("node", [phase1, dir], { cwd: dir });
+      expect(r1.exitCode).toBe(0);
+
+      const nextConfig = await readFile(join(dir, "next.config.mjs"), "utf8");
+      expect(nextConfig).toContain("optimizePackageImports");
+      expect(nextConfig).toContain("react-icons");
+      expect(nextConfig).toContain("lodash");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
