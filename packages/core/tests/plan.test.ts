@@ -1305,6 +1305,14 @@ describe("planner", () => {
         join(dir, "package.json"),
         JSON.stringify({ name: "app", dependencies: { react: "18.3.1" } }),
       );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify({
+          name: "app",
+          lockfileVersion: 3,
+          packages: { "": { name: "app", dependencies: { react: "18.3.1" } } },
+        }),
+      );
       await writeFile(join(dir, "server.js"), 'app.set("views", __dirname + "/template");\n');
       await writeFile(
         join(dir, "template", "app.ejs"),
@@ -1383,6 +1391,14 @@ describe("planner", () => {
       await writeFile(
         join(dir, "package.json"),
         JSON.stringify({ name: "app", dependencies: { react: "18.3.1" } }),
+      );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify({
+          name: "app",
+          lockfileVersion: 3,
+          packages: { "": { name: "app", dependencies: { react: "18.3.1" } } },
+        }),
       );
 
       const r1 = await runCommand("node", [phase1, dir], {
@@ -1526,6 +1542,14 @@ describe("planner", () => {
         join(dir, "package.json"),
         JSON.stringify({ name: "app", dependencies: { react: "18.3.1" } }),
       );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify({
+          name: "app",
+          lockfileVersion: 3,
+          packages: { "": { name: "app", dependencies: { react: "18.3.1" } } },
+        }),
+      );
       await writeFile(join(dir, "src", "api.js"), "export const host = process.env.API_HOST;\n");
 
       const r1 = await runCommand("node", [phase1, dir], { cwd: dir });
@@ -1535,6 +1559,50 @@ describe("planner", () => {
       expect(routeJs).toContain("rewriteSetCookieForHttp");
       expect(routeJs).toContain("getSetCookie");
       expect(routeJs).toContain("export const POST = handler;");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("flags suspect ref={...Id} and conditional return before React hooks in plan preflight warnings", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-react-preflight-"));
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "app", dependencies: { react: "18.3.1" } }),
+      );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify({
+          name: "app",
+          lockfileVersion: 3,
+          packages: { "": { name: "app", dependencies: { react: "18.3.1" } } },
+        }),
+      );
+      await writeFile(
+        join(dir, "src", "WorkspaceCard.jsx"),
+        [
+          "import React, { useMemo } from 'react';",
+          "export function WorkspaceCard({ ok, workspace }) {",
+          "  if (ok) return <div ref={workspace.workspaceId} />;",
+          "  const label = useMemo(() => workspace.name, [workspace.name]);",
+          "  return <div>{label}</div>;",
+          "}",
+        ].join("\n"),
+      );
+
+      const plan = await runPlan({
+        projectRoot: dir,
+        targets: ["react-to-nextjs"],
+        offline: true,
+      });
+      const preflight = plan.warnings.find((w) =>
+        w.includes("Pre-existing source syntax issue(s)"),
+      );
+      expect(preflight).toBeDefined();
+      expect(preflight).toContain("React #284");
+      expect(preflight).toContain("React #300");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
