@@ -463,4 +463,65 @@ if (await exists(nextConfigMjsPath)) {
   if (configChanged) {
     await writeFile(nextConfigMjsPath, nextConfigSrc, "utf8");
   }
+
+  if (hasStyledComponents) {
+    const isTs =
+      (await exists(join(projectRoot, "tsconfig.json"))) ||
+      (await exists(join(projectRoot, "app", "layout.tsx")));
+    const regExt = isTs ? "tsx" : "jsx";
+    const regPath = join(projectRoot, "app", `registry.${regExt}`);
+    if (
+      !(await exists(join(projectRoot, "app", "registry.tsx"))) &&
+      !(await exists(join(projectRoot, "app", "registry.jsx")))
+    ) {
+      await mkdir(join(projectRoot, "app"), { recursive: true });
+      const childrenParam = isTs ? "{ children }: { children: React.ReactNode }" : "{ children }";
+      const stateType = isTs ? "<ServerStyleSheet>" : "";
+      await writeFile(
+        regPath,
+        [
+          '"use client";',
+          "",
+          'import React, { useState } from "react";',
+          'import { useServerInsertedHTML } from "next/navigation";',
+          'import { ServerStyleSheet, StyleSheetManager } from "styled-components";',
+          "",
+          `export default function StyledComponentsRegistry(${childrenParam}) {`,
+          `  const [styledComponentsStyleSheet] = useState${stateType}(() => new ServerStyleSheet());`,
+          "",
+          "  useServerInsertedHTML(() => {",
+          "    const styles = styledComponentsStyleSheet.getStyleElement();",
+          "    styledComponentsStyleSheet.instance.clearTag();",
+          "    return <>{styles}</>;",
+          "  });",
+          "",
+          '  if (typeof window !== "undefined") return <>{children}</>;',
+          "",
+          "  return (",
+          "    <StyleSheetManager sheet={styledComponentsStyleSheet.instance}>",
+          "      {children}",
+          "    </StyleSheetManager>",
+          "  );",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+    }
+    const layoutPath = join(projectRoot, "app", `layout.${regExt}`);
+    if (await exists(layoutPath)) {
+      let layoutSrc = await readFile(layoutPath, "utf8");
+      if (!layoutSrc.includes("StyledComponentsRegistry")) {
+        layoutSrc = layoutSrc.replace(
+          /^(import [^\n]+\n)/,
+          '$1import StyledComponentsRegistry from "./registry";\n',
+        );
+        layoutSrc = layoutSrc.replace(
+          /<body>([\s\S]*?)<\/body>/,
+          "<body><StyledComponentsRegistry>$1</StyledComponentsRegistry></body>",
+        );
+        await writeFile(layoutPath, layoutSrc, "utf8");
+      }
+    }
+  }
 }

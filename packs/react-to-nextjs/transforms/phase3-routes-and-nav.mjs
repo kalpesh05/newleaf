@@ -375,9 +375,28 @@ for (const route of sortedRoutes) {
   const helmetMeta = targetSource ? extractStaticHelmetMetadata(targetSource) : undefined;
   const useClientDynamic = needsSsrFalseDynamic(targetSource);
 
-  const needsSuspense = Boolean(
-    targetSource && /\b(?:useSearchParams|useLocation)\s*\(/.test(targetSource),
-  );
+  async function checkTransitiveSuspense(absFile, depth = 0, visited = new Set()) {
+    if (!absFile || depth > 3 || visited.has(absFile)) return false;
+    visited.add(absFile);
+    let src;
+    try {
+      src = await readFile(absFile, "utf8");
+    } catch {
+      return false;
+    }
+    if (/\b(?:useSearchParams|useLocation)\s*\(/.test(src)) return true;
+    const imps = parseImports(src);
+    for (const { spec } of imps.values()) {
+      if (!spec.startsWith(".")) continue;
+      const childPath = await resolveModuleFile(resolve(dirname(absFile), spec));
+      if (childPath && (await checkTransitiveSuspense(childPath, depth + 1, visited))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const needsSuspense = await checkTransitiveSuspense(resolvedTargetFile);
   const compImport = imp.isDefault
     ? `import ${route.compName} from "${relFromPage}";`
     : `import { ${route.compName} } from "${relFromPage}";`;
@@ -386,18 +405,26 @@ for (const route of sortedRoutes) {
   const metaBlock = helmetMeta
     ? `\nexport const metadata${metaTypeAnn} = ${JSON.stringify(helmetMeta, null, 2)};\n`
     : "";
-  const dynamicSegs = [...subDir.matchAll(/\[(?:\.\.\.)?([A-Za-z0-9_]+)\]/g)]
-    .map((m) => m[1])
-    .filter(Boolean);
-  const hasCatchAll = /\[\[\.\.\./.test(subDir) || /\[\.\.\./.test(subDir);
+  const dynamicSegMatches = [...subDir.matchAll(/(\[\[?\.\.\.|\[)([A-Za-z0-9_]+)\]?\]/g)];
   let pagePropsBlock = "";
   let pageSig = "export default function Page()";
-  if (isTs && dynamicSegs.length > 0) {
-    const paramFields = dynamicSegs
-      .map((seg) => `    ${seg}${hasCatchAll ? "?: string | string[]" : ": string"};`)
+  if (isTs && dynamicSegMatches.length > 0) {
+    const paramFields = dynamicSegMatches
+      .map((m) => {
+        const raw = m[0];
+        const seg = m[2];
+        if (!seg) return null;
+        if (raw.startsWith("[[...")) return `    ${seg}?: string[];`;
+        if (raw.startsWith("[...")) return `    ${seg}: string[];`;
+        if (raw.startsWith("[")) return `    ${seg}: string;`;
+        return null;
+      })
+      .filter(Boolean)
       .join("\n");
-    pagePropsBlock = `\ninterface PageProps {\n  params: Promise<{\n${paramFields}\n  }>;\n  searchParams: Promise<Record<string, string | string[] | undefined>>;\n}\n`;
-    pageSig = "export default async function Page(_props: PageProps)";
+    if (paramFields) {
+      pagePropsBlock = `\ninterface PageProps {\n  params: Promise<{\n${paramFields}\n  }>;\n  searchParams: Promise<Record<string, string | string[] | undefined>>;\n}\n`;
+      pageSig = "export default async function Page(_props: PageProps)";
+    }
   }
 
   await mkdir(targetDir, { recursive: true });

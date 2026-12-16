@@ -2200,6 +2200,13 @@ describe("planner", () => {
       expect(nextConfig).toContain("remotePatterns");
       expect(nextConfig).toContain("cdn.example.com");
       expect(nextConfig).toContain("styledComponents: true");
+
+      const registry = await readFile(join(dir, "app", "registry.jsx"), "utf8");
+      expect(registry).toContain("useServerInsertedHTML");
+      expect(registry).toContain("ServerStyleSheet");
+
+      const layout = await readFile(join(dir, "app", "layout.jsx"), "utf8");
+      expect(layout).toContain("StyledComponentsRegistry");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -2338,6 +2345,56 @@ describe("planner", () => {
       expect(panelTsx).toContain("limit?: number;");
       expect(panelTsx).toContain("({ label, limit = 10 }: FilterInputProps)");
       expect(panelTsx).toContain("(e: React.ChangeEvent<HTMLInputElement>) =>");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("v52: aligns [...slug] PageProps with string[] and wraps parent route in Suspense when child uses useSearchParams", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v52-docs-"));
+    const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+    const phase3 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs");
+    try {
+      await mkdir(join(dir, "src", "components"), { recursive: true });
+      await mkdir(join(dir, "src", "pages"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "v52-docs-app",
+            version: "1.0.0",
+            dependencies: {
+              react: "^18.2.0",
+              "react-dom": "^18.2.0",
+              "react-router-dom": "^6.20.0",
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(
+        join(dir, "src", "components", "FilterChild.tsx"),
+        'import { useSearchParams } from "react-router-dom";\nexport function FilterChild() { const [p] = useSearchParams(); return <span>{p.get("q")}</span>; }\n',
+      );
+      await writeFile(
+        join(dir, "src", "pages", "DocsPage.tsx"),
+        'import { FilterChild } from "../components/FilterChild";\nexport default function DocsPage() { return <div><FilterChild /></div>; }\n',
+      );
+      await writeFile(
+        join(dir, "src", "App.tsx"),
+        'import { Routes, Route } from "react-router-dom";\nimport DocsPage from "./pages/DocsPage";\nexport default function App() { return <Routes><Route path="/docs/*" element={<DocsPage />} /></Routes>; }\n',
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase1, dir], { cwd: dir, env })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase3, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const docsPage = await readFile(join(dir, "app", "docs", "[...slug]", "page.tsx"), "utf8");
+      expect(docsPage).toContain("slug: string[];");
+      expect(docsPage).not.toContain("slug?:");
+      expect(docsPage).toContain('import { Suspense } from "react";');
+      expect(docsPage).toContain("<Suspense fallback={null}>");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
