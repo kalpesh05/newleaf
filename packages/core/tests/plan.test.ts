@@ -678,9 +678,8 @@ describe("planner", () => {
       expect(envLocal).toContain("FILESTACK_API_KEY=test-key");
 
       const loginPage = await readFile(join(dir, "app", "login", "page.jsx"), "utf8");
-      expect(loginPage).toContain('"use client";');
-      expect(loginPage).toContain('import dynamic from "next/dynamic";');
-      expect(loginPage).toContain("{ ssr: false }");
+      expect(loginPage).toContain('import Login from "../../src/pages/Login";');
+      expect(loginPage).not.toContain("{ ssr: false }");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -1665,6 +1664,76 @@ describe("planner", () => {
       const providersAfter = await readFile(join(dir, "app", "providers.jsx"), "utf8");
       expect(providersAfter).not.toContain("BrowserRouter");
       expect(providersAfter).toContain("<Provider store={store}>{children}</Provider>");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Milestone 2: emits Server Component pages with lifted Helmet metadata and reserves ssr:false for browser-only modules", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-m2-rsc-pages-"));
+    try {
+      const phase3 = resolve(
+        __dirname,
+        "../../../packs/react-to-nextjs/transforms/phase3-routes-and-nav.mjs",
+      );
+      await mkdir(join(dir, "src", "pages"), { recursive: true });
+      await writeFile(join(dir, "package.json"), JSON.stringify({ name: "app" }));
+      await writeFile(
+        join(dir, "src", "pages", "About.jsx"),
+        [
+          'import { Helmet } from "react-helmet";',
+          "export default function About() {",
+          "  return (",
+          "    <div>",
+          "      <Helmet>",
+          "        <title>About Us</title>",
+          '        <meta name="description" content="About page description" />',
+          '        <link rel="canonical" href="https://example.com/about" />',
+          "      </Helmet>",
+          "      <h1>About</h1>",
+          "    </div>",
+          "  );",
+          "}",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "pages", "Editor.jsx"),
+        [
+          'import { Editor } from "draft-js";',
+          "export default function EditorPage() {",
+          "  return <Editor />;",
+          "}",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "App.jsx"),
+        [
+          'import { Routes, Route } from "react-router-dom";',
+          'import About from "./pages/About";',
+          'import EditorPage from "./pages/Editor";',
+          "export default function App() {",
+          "  return (",
+          "    <Routes>",
+          '      <Route path="/about" element={<About />} />',
+          '      <Route path="/editor" element={<EditorPage />} />',
+          "    </Routes>",
+          "  );",
+          "}",
+        ].join("\n"),
+      );
+
+      expect((await runCommand("node", [phase3, dir], { cwd: dir })).exitCode).toBe(0);
+
+      const aboutPage = await readFile(join(dir, "app", "about", "page.jsx"), "utf8");
+      expect(aboutPage).not.toContain('"use client"');
+      expect(aboutPage).not.toContain("ssr: false");
+      expect(aboutPage).toContain("export const metadata");
+      expect(aboutPage).toContain('"title": "About Us"');
+      expect(aboutPage).toContain('"description": "About page description"');
+      expect(aboutPage).toContain('"canonical": "https://example.com/about"');
+
+      const editorPage = await readFile(join(dir, "app", "editor", "page.jsx"), "utf8");
+      expect(editorPage).toContain("ssr: false");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

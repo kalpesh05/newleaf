@@ -271,6 +271,73 @@ const sortedRoutes = [...discoveredRoutes].sort((a, b) => {
   return aWild - bWild;
 });
 
+async function resolveModuleFile(absBase) {
+  const candidates = [
+    absBase,
+    `${absBase}.tsx`,
+    `${absBase}.ts`,
+    `${absBase}.jsx`,
+    `${absBase}.js`,
+    join(absBase, "index.tsx"),
+    join(absBase, "index.ts"),
+    join(absBase, "index.jsx"),
+    join(absBase, "index.js"),
+  ];
+  for (const c of candidates) {
+    if (await exists(c)) return c;
+  }
+  return undefined;
+}
+
+function extractStaticHelmetMetadata(source) {
+  const helmetMatch = /<Helmet\b[^>]*>([\s\S]*?)<\/Helmet>/i.exec(source);
+  if (!helmetMatch?.[1]) return undefined;
+  const inner = helmetMatch[1];
+  const meta = {};
+  const titleMatch = /<title\b[^>]*>([^<{]+)<\/title>/i.exec(inner);
+  if (titleMatch?.[1]?.trim()) {
+    meta.title = titleMatch[1].trim();
+  }
+  const descMatch =
+    /<meta\b[^>]*\bname=["']description["'][^>]*\bcontent=["']([^"'{]+)["'][^>]*>/i.exec(inner) ||
+    /<meta\b[^>]*\bcontent=["']([^"'{]+)["'][^>]*\bname=["']description["'][^>]*>/i.exec(inner);
+  if (descMatch?.[1]?.trim()) {
+    meta.description = descMatch[1].trim();
+  }
+  const canonMatch =
+    /<link\b[^>]*\brel=["']canonical["'][^>]*\bhref=["']([^"'{]+)["'][^>]*>/i.exec(inner) ||
+    /<link\b[^>]*\bhref=["']([^"'{]+)["'][^>]*\brel=["']canonical["'][^>]*>/i.exec(inner);
+  if (canonMatch?.[1]?.trim()) {
+    meta.alternates = { canonical: canonMatch[1].trim() };
+  }
+  return Object.keys(meta).length > 0 ? meta : undefined;
+}
+
+const BROWSER_ONLY_IMPORT_RE =
+  /from\s+["'](?:draft-js|react-quill|react-rte|react-ace|brace|monaco-editor)["']/;
+
+function needsSsrFalseDynamic(source) {
+  if (!source) return false;
+  if (BROWSER_ONLY_IMPORT_RE.test(source)) return true;
+  let braceDepth = 0;
+  for (const rawLine of source.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("//") || line.startsWith("/*") || line.startsWith("*")) continue;
+    if (
+      braceDepth === 0 &&
+      !/typeof\s+(?:window|document|localStorage|sessionStorage|navigator)\b/.test(line) &&
+      /\b(?:window|document|localStorage|sessionStorage)\./.test(line)
+    ) {
+      return true;
+    }
+    for (const ch of line) {
+      if (ch === "{") braceDepth += 1;
+      else if (ch === "}" && braceDepth > 0) braceDepth -= 1;
+    }
+  }
+  return false;
+}
+
 for (const route of sortedRoutes) {
   const subDir = routePathToAppDir(route.routePath, dynamicSlugByParent);
   if (subDir === null) continue;
@@ -287,16 +354,36 @@ for (const route of sortedRoutes) {
   let relFromPage = relative(targetDir, absTargetModule).replace(/\\/g, "/");
   if (!relFromPage.startsWith(".")) relFromPage = `./${relFromPage}`;
 
-  const dynamicLoader = imp.isDefault
-    ? `const ${route.compName} = dynamic(() => import("${relFromPage}"), { ssr: false });`
-    : `const ${route.compName} = dynamic(() => import("${relFromPage}").then((m) => m.${route.compName}), { ssr: false });`;
+  const resolvedTargetFile = await resolveModuleFile(absTargetModule);
+  const targetSource = resolvedTargetFile ? await readFile(resolvedTargetFile, "utf8") : undefined;
+  const helmetMeta = targetSource ? extractStaticHelmetMetadata(targetSource) : undefined;
+  const useClientDynamic = needsSsrFalseDynamic(targetSource);
 
   await mkdir(targetDir, { recursive: true });
-  await writeFile(
-    targetFile,
-    `"use client";\n\nimport dynamic from "next/dynamic";\n\n${dynamicLoader}\n\nexport default function Page() {\n  return <${route.compName} />;\n}\n`,
-    "utf8",
-  );
+  if (useClientDynamic) {
+    const dynamicLoader = imp.isDefault
+      ? `const ${route.compName} = dynamic(() => import("${relFromPage}"), { ssr: false });`
+      : `const ${route.compName} = dynamic(() => import("${relFromPage}").then((m) => m.${route.compName}), { ssr: false });`;
+    await writeFile(
+      targetFile,
+      `"use client";\n\nimport dynamic from "next/dynamic";\n\n${dynamicLoader}\n\nexport default function Page() {\n  return <${route.compName} />;\n}\n`,
+      "utf8",
+    );
+  } else {
+    const compImport = imp.isDefault
+      ? `import ${route.compName} from "${relFromPage}";`
+      : `import { ${route.compName} } from "${relFromPage}";`;
+    const metaTypeImport = isTs && helmetMeta ? `import type { Metadata } from "next";\n` : "";
+    const metaTypeAnn = isTs ? ": Metadata" : "";
+    const metaBlock = helmetMeta
+      ? `\nexport const metadata${metaTypeAnn} = ${JSON.stringify(helmetMeta, null, 2)};\n`
+      : "";
+    await writeFile(
+      targetFile,
+      `${metaTypeImport}${compImport}\n${metaBlock}\nexport default function Page() {\n  return <${route.compName} />;\n}\n`,
+      "utf8",
+    );
+  }
 }
 
 function parseSimpleLocals(localsRaw) {
