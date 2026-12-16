@@ -489,4 +489,88 @@ ${padding}
     expect(gate.ok).toBe(true);
     expect(gate.syntaxIssues).toEqual([]);
   });
+
+  it("v53 Tier 1 & Tier 2: extracts read-only this.props/this.state _render* methods (skipping this.setState) and nested render* helpers", async () => {
+    const root = await makeTempProject("tier1-tier2-split");
+    await mkdir(join(root, "src"), { recursive: true });
+    const padding = Array.from({ length: 300 }, (_, i) => `      <li>Item ${String(i)}</li>`).join(
+      "\n",
+    );
+
+    await writeFile(
+      join(root, "src", "ClassPanel.tsx"),
+      `"use client";
+import React from "react";
+
+export default class ClassPanel extends React.Component<{ title: string }, { count: number }> {
+  _renderSummary(prefix: string) {
+    return <div>{prefix}: {this.props.title} ({this.state.count})</div>;
+  }
+
+  _renderMutator() {
+    return <button onClick={() => this.setState({ count: 1 })}>Mutate</button>;
+  }
+
+  render() {
+    return (
+      <section>
+        {this._renderSummary("Info")}
+        {this._renderMutator()}
+        <ul>
+${padding}
+        </ul>
+      </section>
+    );
+  }
+}
+`,
+      "utf8",
+    );
+
+    const classRes = await splitMonolithicFile(root, "src/ClassPanel.tsx");
+    expect(classRes.changed).toBe(true);
+    const classSections = await readFile(join(root, "src", "ClassPanel.sections.tsx"), "utf8");
+    const classParent = await readFile(join(root, "src", "ClassPanel.tsx"), "utf8");
+    expect(classSections).toContain(
+      "export function renderSummary(props: Record<string, unknown>, state: Record<string, unknown>, prefix: string)",
+    );
+    expect(classSections).not.toContain("renderMutator");
+    expect(classParent).toContain('renderSummary(this.props, this.state, "Info")');
+    expect(classParent).toContain("this._renderMutator()");
+    expect((await runRefactorGate(root, classRes.writtenFiles)).ok).toBe(true);
+
+    await writeFile(
+      join(root, "src", "FuncPanel.tsx"),
+      `"use client";
+import React, { useState } from "react";
+
+export default function FuncPanel({ label }: { label: string }) {
+  const [active, setActive] = useState(false);
+
+  const renderToolbar = (suffix: string) => {
+    return <header>{label} - {String(active)} - {suffix}</header>;
+  };
+
+  return (
+    <main>
+      {renderToolbar("top")}
+      <button onClick={() => setActive(!active)}>Toggle</button>
+      <ul>
+${padding}
+      </ul>
+    </main>
+  );
+}
+`,
+      "utf8",
+    );
+
+    const funcRes = await splitMonolithicFile(root, "src/FuncPanel.tsx");
+    expect(funcRes.changed).toBe(true);
+    const funcSections = await readFile(join(root, "src", "FuncPanel.sections.tsx"), "utf8");
+    const funcParent = await readFile(join(root, "src", "FuncPanel.tsx"), "utf8");
+    expect(funcSections).toContain("export function renderToolbar({ active, label }");
+    expect(funcParent).toContain('renderToolbar({ active, label }, "top")');
+    expect((await runRefactorGate(root, funcRes.writtenFiles)).ok).toBe(true);
+  });
 });

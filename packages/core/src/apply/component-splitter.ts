@@ -456,6 +456,65 @@ function extractJsonFromText(raw: string): string {
   return raw.trim();
 }
 
+function analyzeClassRenderThisUsage(member: ts.MethodDeclaration): {
+  safe: boolean;
+  usesProps: boolean;
+  usesState: boolean;
+} {
+  let safe = true;
+  let usesProps = false;
+  let usesState = false;
+
+  function visit(n: ts.Node): void {
+    if (!safe) return;
+    if (n.kind === ts.SyntaxKind.ThisKeyword) {
+      const parent = n.parent;
+      if (
+        ts.isPropertyAccessExpression(parent) &&
+        parent.expression === n &&
+        (parent.name.text === "props" || parent.name.text === "state")
+      ) {
+        const gp = parent.parent;
+        if (
+          ts.isBinaryExpression(gp) &&
+          gp.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+          gp.left === parent
+        ) {
+          safe = false;
+          return;
+        }
+        if (parent.name.text === "props") usesProps = true;
+        if (parent.name.text === "state") usesState = true;
+      } else {
+        safe = false;
+        return;
+      }
+    }
+    ts.forEachChild(n, visit);
+  }
+
+  if (member.body) ts.forEachChild(member.body, visit);
+  return { safe, usesProps, usesState };
+}
+
+function collectDeclaredNamesInBlock(block: ts.Block): Set<string> {
+  const names = new Set<string>();
+  for (const s of block.statements) {
+    if (ts.isFunctionDeclaration(s) && s.name) names.add(s.name.text);
+    if (ts.isVariableStatement(s)) {
+      for (const d of s.declarationList.declarations) {
+        if (ts.isIdentifier(d.name)) names.add(d.name.text);
+        else if (ts.isObjectBindingPattern(d.name) || ts.isArrayBindingPattern(d.name)) {
+          for (const el of d.name.elements) {
+            if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) names.add(el.name.text);
+          }
+        }
+      }
+    }
+  }
+  return names;
+}
+
 export async function splitMonolithicFile(
   projectRoot: string,
   relFile: string,
@@ -511,11 +570,13 @@ export async function splitMonolithicFile(
   const constStmts: { stmt: ts.Statement; names: string[]; isExported: boolean; text: string }[] =
     [];
   const utilStmts: { stmt: ts.Statement; name: string; isExported: boolean; text: string }[] = [];
-  const renderMethods: {
-    method: ts.MethodDeclaration;
-    origName: string;
+  const renderExtractions: {
+    node: ts.Node;
+    origPattern: RegExp;
+    callReplacement: string;
     fnName: string;
     fnText: string;
+    needsClient: boolean;
   }[] = [];
 
   for (const stmt of sf.statements) {
@@ -528,24 +589,157 @@ export async function splitMonolithicFile(
           member.body
         ) {
           const methodText = source.slice(member.getStart(sf), member.getEnd());
-          if (CLIENT_SIGNALS.test(methodText) || /\bthis\b/.test(methodText)) continue;
+          if (/\b(?:useState|useEffect|useRef|useContext|useReducer)\b/.test(methodText)) continue;
+          const thisInfo = analyzeClassRenderThisUsage(member);
+          if (!thisInfo.safe) continue;
           const refs = collectReferencedIdentifiers(member);
           const usesLocalOrImport = [...refs].some(
             (r) => importNames.has(r) || topDeclNames.has(r),
           );
           if (usesLocalOrImport) continue;
-          const fnName = `render${member.name.text.slice("_render".length)}`;
-          const paramsText = member.parameters
-            .map((p) => source.slice(p.getStart(sf), p.getEnd()))
-            .join(", ");
-          const bodyText = source.slice(member.body.getStart(sf), member.body.getEnd());
-          renderMethods.push({
-            method: member,
-            origName: member.name.text,
+
+          const origName = member.name.text;
+          const totalUses = (source.match(new RegExp(`\\bthis\\.${origName}\\b`, "g")) ?? [])
+            .length;
+          const callUses = (source.match(new RegExp(`\\bthis\\.${origName}\\s*\\(`, "g")) ?? [])
+            .length;
+          if (totalUses === 0 || totalUses !== callUses) continue;
+
+          const fnName = `render${origName.slice("_render".length)}`;
+          const extraParams: string[] = [];
+          const extraArgs: string[] = [];
+          if (thisInfo.usesProps) {
+            extraParams.push(ext === ".tsx" ? "props: Record<string, unknown>" : "props");
+            extraArgs.push("this.props");
+          }
+          if (thisInfo.usesState) {
+            extraParams.push(ext === ".tsx" ? "state: Record<string, unknown>" : "state");
+            extraArgs.push("this.state");
+          }
+          const origParams = member.parameters.map((p) => source.slice(p.getStart(sf), p.getEnd()));
+          const allParams = [...extraParams, ...origParams].join(", ");
+          let bodyText = source.slice(member.body.getStart(sf), member.body.getEnd());
+          if (thisInfo.usesProps) bodyText = bodyText.replace(/\bthis\.props\b/g, "props");
+          if (thisInfo.usesState) bodyText = bodyText.replace(/\bthis\.state\b/g, "state");
+
+          const callPrefix =
+            extraArgs.length > 0
+              ? origParams.length > 0
+                ? `${fnName}(${extraArgs.join(", ")}, `
+                : `${fnName}(${extraArgs.join(", ")}`
+              : `${fnName}(`;
+
+          renderExtractions.push({
+            node: member,
+            origPattern: new RegExp(`\\bthis\\.${origName}\\s*\\(`, "g"),
+            callReplacement: callPrefix,
             fnName,
-            fnText: `export function ${fnName}(${paramsText}) ${bodyText}`,
+            fnText: `export function ${fnName}(${allParams}) ${bodyText}`,
+            needsClient: CLIENT_SIGNALS.test(bodyText),
           });
         }
+      }
+    }
+
+    // Tier 2: Nested `const render* = (...) => ...` / `function render*(...)` inside functional components
+    const compInfo = isTopLevelComponentStatement(stmt);
+    let compFn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression | undefined;
+    if (compInfo) {
+      if (ts.isFunctionDeclaration(stmt)) compFn = stmt;
+      else if (ts.isVariableStatement(stmt)) {
+        const init = stmt.declarationList.declarations[0]?.initializer;
+        if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) compFn = init;
+      }
+    }
+    if (compFn?.body && ts.isBlock(compFn.body)) {
+      const enclosingNames = collectDeclaredNamesInBlock(compFn.body);
+      for (const p of compFn.parameters) {
+        if (ts.isIdentifier(p.name)) enclosingNames.add(p.name.text);
+        else if (ts.isObjectBindingPattern(p.name)) {
+          for (const el of p.name.elements) {
+            if (ts.isBindingElement(el) && ts.isIdentifier(el.name)) {
+              enclosingNames.add(el.name.text);
+            }
+          }
+        }
+      }
+      for (const innerStmt of compFn.body.statements) {
+        let innerName: string | undefined;
+        let innerFn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression | undefined;
+        if (ts.isFunctionDeclaration(innerStmt) && innerStmt.name) {
+          innerName = innerStmt.name.text;
+          innerFn = innerStmt;
+        } else if (
+          ts.isVariableStatement(innerStmt) &&
+          innerStmt.declarationList.declarations.length === 1
+        ) {
+          const d = innerStmt.declarationList.declarations[0];
+          if (
+            d &&
+            ts.isIdentifier(d.name) &&
+            d.initializer &&
+            (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer))
+          ) {
+            innerName = d.name.text;
+            innerFn = d.initializer;
+          }
+        }
+        if (!innerName || !innerFn || !/^render[A-Z]/.test(innerName)) continue;
+        const innerText = source.slice(innerStmt.getStart(sf), innerStmt.getEnd());
+        if (!/<[A-Za-z]/.test(innerText) || /\bthis\b/.test(innerText)) continue;
+        if (/\b(?:useState|useEffect|useRef|useContext|useReducer)\b/.test(innerText)) continue;
+
+        const refs = collectReferencedIdentifiers(innerFn);
+        const usesExternal = [...refs].some((r) => importNames.has(r) || topDeclNames.has(r));
+        if (usesExternal) continue;
+
+        const ownLocals =
+          innerFn.body && ts.isBlock(innerFn.body)
+            ? collectDeclaredNamesInBlock(innerFn.body)
+            : new Set<string>();
+        for (const p of innerFn.parameters) {
+          if (ts.isIdentifier(p.name)) ownLocals.add(p.name.text);
+        }
+        const freeVars = [...enclosingNames]
+          .filter((n) => n !== innerName && !ownLocals.has(n) && refs.has(n))
+          .sort();
+        if (freeVars.length > 6) continue;
+
+        const outsideDecl =
+          source.slice(0, innerStmt.getStart(sf)) + source.slice(innerStmt.getEnd());
+        const totalUses = (outsideDecl.match(new RegExp(`\\b${innerName}\\b`, "g")) ?? []).length;
+        const callUses = (outsideDecl.match(new RegExp(`\\b${innerName}\\s*\\(`, "g")) ?? [])
+          .length;
+        if (totalUses === 0 || totalUses !== callUses) continue;
+
+        const origParams = innerFn.parameters.map((p) => source.slice(p.getStart(sf), p.getEnd()));
+        const depsParam =
+          freeVars.length > 0
+            ? ext === ".tsx"
+              ? `{ ${freeVars.join(", ")} }: { ${freeVars.map((v) => `${v}: unknown`).join("; ")} }`
+              : `{ ${freeVars.join(", ")} }`
+            : "";
+        const allParams = [depsParam, ...origParams].filter(Boolean).join(", ");
+        const bodyText = innerFn.body
+          ? source.slice(innerFn.body.getStart(sf), innerFn.body.getEnd())
+          : "{}";
+        const fnBody =
+          innerFn.body && ts.isBlock(innerFn.body) ? bodyText : `{ return ${bodyText}; }`;
+        const depsArg = freeVars.length > 0 ? `{ ${freeVars.join(", ")} }` : "";
+        const callPrefix = depsArg
+          ? origParams.length > 0
+            ? `${innerName}(${depsArg}, `
+            : `${innerName}(${depsArg}`
+          : `${innerName}(`;
+
+        renderExtractions.push({
+          node: innerStmt,
+          origPattern: new RegExp(`\\b${innerName}\\s*\\(`, "g"),
+          callReplacement: callPrefix,
+          fnName: innerName,
+          fnText: `export function ${innerName}(${allParams}) ${fnBody}`,
+          needsClient: CLIENT_SIGNALS.test(innerText),
+        });
       }
     }
     if (ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) {
@@ -585,7 +779,7 @@ export async function splitMonolithicFile(
     typeStmts.length === 0 &&
     constStmts.length === 0 &&
     utilStmts.length === 0 &&
-    renderMethods.length === 0
+    renderExtractions.length === 0
   ) {
     return { changed: false, writtenFiles: [] };
   }
@@ -645,15 +839,17 @@ export async function splitMonolithicFile(
     }
   }
 
-  if (renderMethods.length > 0) {
+  if (renderExtractions.length > 0) {
     const sectionsRel = `${baseNoExt}.sections${ext}`;
+    const needsUseClient = renderExtractions.some((r) => r.needsClient);
+    const useClientHeader = needsUseClient ? '"use client";\n\n' : "";
     const reactImport = ext === ".tsx" ? 'import React from "react";\n\n' : "";
-    const sectionsContent = `${reactImport}${renderMethods.map((r) => r.fnText).join("\n\n")}\n`;
+    const sectionsContent = `${useClientHeader}${reactImport}${renderExtractions.map((r) => r.fnText).join("\n\n")}\n`;
     if (hasZeroParseDiagnostics(sectionsRel, sectionsContent)) {
       await writeFile(resolve(projectRoot, sectionsRel), sectionsContent, "utf8");
       writtenFiles.push(sectionsRel);
       importBlocks.push(
-        `import { ${renderMethods.map((r) => r.fnName).join(", ")} } from "./${baseFileName}.sections";`,
+        `import { ${renderExtractions.map((r) => r.fnName).join(", ")} } from "./${baseFileName}.sections";`,
       );
     }
   }
@@ -662,7 +858,7 @@ export async function splitMonolithicFile(
     return { changed: false, writtenFiles: [] };
   }
 
-  const removeNodes = new Set<ts.Node>([...removeSet, ...renderMethods.map((r) => r.method)]);
+  const removeNodes = new Set<ts.Node>([...removeSet, ...renderExtractions.map((r) => r.node)]);
   const chunks: string[] = [];
   let cursor = 0;
   function walkRemovals(node: ts.Node) {
@@ -679,8 +875,8 @@ export async function splitMonolithicFile(
     .join("")
     .replace(/\n{3,}/g, "\n\n")
     .trimStart();
-  for (const rm of renderMethods) {
-    parentOut = parentOut.replace(new RegExp(`\\bthis\\.${rm.origName}\\b`, "g"), rm.fnName);
+  for (const re of renderExtractions) {
+    parentOut = parentOut.replace(re.origPattern, re.callReplacement);
   }
 
   const linkText = `${importBlocks.join("\n")}\n`;
