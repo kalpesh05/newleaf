@@ -443,4 +443,50 @@ ${padding}
     expect(gate.ok).toBe(true);
     expect(gate.syntaxIssues).toEqual([]);
   });
+
+  it("v51 Milestone 3: extracts stateless class _render* methods into *.sections.tsx", async () => {
+    const root = await makeTempProject("class-render-split");
+    await mkdir(join(root, "src"), { recursive: true });
+    const padding = Array.from({ length: 300 }, (_, i) => `      <li>Item ${String(i)}</li>`).join(
+      "\n",
+    );
+    await writeFile(
+      join(root, "src", "BigPanel.tsx"),
+      `"use client";
+import React from "react";
+
+export default class BigPanel extends React.Component<{ title: string }, { count: number }> {
+  _renderHeader(title: string) {
+    return <header><h1>{title}</h1></header>;
+  }
+
+  render() {
+    return (
+      <section>
+        {this._renderHeader(this.props.title)}
+        <ul>
+${padding}
+        </ul>
+      </section>
+    );
+  }
+}
+`,
+      "utf8",
+    );
+
+    const res = await splitMonolithicFile(root, "src/BigPanel.tsx");
+    expect(res.changed).toBe(true);
+    expect(res.writtenFiles).toContain("src/BigPanel.sections.tsx");
+
+    const sections = await readFile(join(root, "src", "BigPanel.sections.tsx"), "utf8");
+    const parent = await readFile(join(root, "src", "BigPanel.tsx"), "utf8");
+    expect(sections).toContain("export function renderHeader(title: string)");
+    expect(parent).toContain('import { renderHeader } from "./BigPanel.sections";');
+    expect(parent).toContain("renderHeader(this.props.title)");
+
+    const gate = await runRefactorGate(root, res.writtenFiles);
+    expect(gate.ok).toBe(true);
+    expect(gate.syntaxIssues).toEqual([]);
+  });
 });

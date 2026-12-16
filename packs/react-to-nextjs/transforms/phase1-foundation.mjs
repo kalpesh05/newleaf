@@ -90,17 +90,17 @@ if (pkg && typeof pkg === "object") {
       changed = true;
     }
     const extraTypesMap = {
-      lodash: "@types/lodash",
-      uuid: "@types/uuid",
-      "react-redux": "@types/react-redux",
-      express: "@types/express",
-      jest: "@types/jest",
-      "js-cookie": "@types/js-cookie",
-      "crypto-js": "@types/crypto-js",
+      lodash: ["@types/lodash", "^4.17.13"],
+      uuid: ["@types/uuid", "^10.0.0"],
+      "react-redux": ["@types/react-redux", "^7.1.34"],
+      express: ["@types/express", "^5.0.0"],
+      jest: ["@types/jest", "^29.5.14"],
+      "js-cookie": ["@types/js-cookie", "^3.0.6"],
+      "crypto-js": ["@types/crypto-js", "^4.2.2"],
     };
-    for (const [pkgName, typesPkg] of Object.entries(extraTypesMap)) {
+    for (const [pkgName, [typesPkg, typesVer]] of Object.entries(extraTypesMap)) {
       if ((deps[pkgName] || devDeps[pkgName]) && !devDeps[typesPkg] && !deps[typesPkg]) {
-        devDeps[typesPkg] = "latest";
+        devDeps[typesPkg] = typesVer;
         changed = true;
       }
     }
@@ -179,8 +179,17 @@ const BARREL_OPTIMIZE_PACKAGES = [
   "@chakra-ui/react",
 ];
 
+function isSensitiveServerEnvKey(name) {
+  const PUBLIC_ALLOWLIST =
+    /^(?:CAPTCHA_SITE_KEY|FILESTACK_API_KEY|.*_SITE_KEY|.*_PUBLIC_KEY|.*_PUBLISHABLE_KEY|POSTHOG_KEY|MIXPANEL_TOKEN|GA_MEASUREMENT_ID)$/i;
+  if (PUBLIC_ALLOWLIST.test(name)) return false;
+  return /^(?:ENCRYPTION_KEY|STACKBY_API_KEY|STRIPE_API_KEY)$|(?:^|_)(?:SECRET|PAT|PASSWORD|PASS|PRIVATE|CREDENTIAL|DATABASE_URL|MONGO_URI|REDIS_URL|JWT)(?:_|$)/i.test(
+    name,
+  );
+}
+
 if (!hasNextConfig) {
-  const sortedEnvKeys = [...detectedEnvKeys].sort();
+  const sortedEnvKeys = [...detectedEnvKeys].filter((k) => !isSensitiveServerEnvKey(k)).sort();
   const envBlock =
     sortedEnvKeys.length > 0
       ? `\n  env: {\n${sortedEnvKeys.map((k) => `    ${k}: process.env.${k} ?? "",`).join("\n")}\n  },`
@@ -392,8 +401,15 @@ if (useTs && !tsconfig) {
           plugins: [{ name: "next" }],
           paths: { "@/*": ["./*"] },
         },
-        include: ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
-        exclude: ["node_modules"],
+        include: [
+          "next-env.d.ts",
+          "app/**/*.ts",
+          "app/**/*.tsx",
+          "src/**/*.ts",
+          "src/**/*.tsx",
+          ".next/types/**/*.ts",
+        ],
+        exclude: ["node_modules", "webpack", "server.js"],
       },
       null,
       2,
@@ -550,6 +566,36 @@ if (useTs) {
             "console",
             "performance",
             "crypto",
+            "MutationObserver",
+            "clipboardData",
+            "dispatchEvent",
+            "focus",
+            "blur",
+            "getSelection",
+            "opener",
+            "parent",
+            "top",
+            "self",
+            "frames",
+            "length",
+            "name",
+            "status",
+            "stop",
+            "scroll",
+            "scrollBy",
+            "screenLeft",
+            "screenTop",
+            "screenX",
+            "screenY",
+            "requestIdleCallback",
+            "cancelIdleCallback",
+            "visualViewport",
+            "toolbar",
+            "event",
+            "onload",
+            "onerror",
+            "onresize",
+            "onscroll",
           ].includes(g)
         ) {
           detectedGlobals.add(g);
@@ -799,9 +845,9 @@ if (!(await exists(join(appDir, "layout.tsx"))) && !(await exists(join(appDir, "
         : "";
       let returnExpr = "{children}";
       if (hasRouter && detectedStoreImport) {
-        returnExpr = `<Provider store={store}>{mounted ? <BrowserRouter>{children}</BrowserRouter> : null}</Provider>`;
+        returnExpr = `<Provider store={store}>{mounted ? <BrowserRouter>{children}</BrowserRouter> : children}</Provider>`;
       } else if (hasRouter) {
-        returnExpr = `(mounted ? <BrowserRouter>{children}</BrowserRouter> : null)`;
+        returnExpr = `(mounted ? <BrowserRouter>{children}</BrowserRouter> : children)`;
       } else if (detectedStoreImport) {
         returnExpr = `<Provider store={store}>{children}</Provider>`;
       }

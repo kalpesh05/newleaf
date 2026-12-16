@@ -2204,4 +2204,142 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("v51 Milestone 1: preserves prebuild scripts, excludes DOM globals from global.d.ts, filters secret env keys, and generates _newleaf-router + pages for client.tsx", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v51-m1-"));
+    const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    const phase3 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs");
+    try {
+      await mkdir(join(dir, "src", "client", "pages"), { recursive: true });
+      await mkdir(join(dir, "webpack"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "v51-m1-app",
+            version: "1.0.0",
+            scripts: {
+              prebuild: "node generate-build-version",
+            },
+            dependencies: {
+              react: "^18.2.0",
+              "react-dom": "^18.2.0",
+              "react-router-dom": "^6.20.0",
+              lodash: "^4.17.21",
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(join(dir, "generate-build-version.js"), "console.log('1.0.0');\n");
+      await writeFile(join(dir, "webpack", "webpack.dev.js"), "module.exports = {};\n");
+      await writeFile(
+        join(dir, "src", "client", "pages", "Home.js"),
+        [
+          'import { useNavigate } from "react-router-dom";',
+          "export default function Home() {",
+          "  const nav = useNavigate();",
+          '  if (typeof window !== "undefined") { window.top?.focus(); window.Gleap?.open(); }',
+          '  const host = process.env.API_HOST || "";',
+          '  const secret = process.env.ENCRYPTION_KEY || "";',
+          '  return <button onClick={() => nav("/about")}>{host}{secret}</button>;',
+          "}",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "client", "client.js"),
+        [
+          'import React from "react";',
+          'import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";',
+          'import Home from "./pages/Home";',
+          "export function AppRoutes() {",
+          '  return <BrowserRouter><Routes><Route path="/home" element={<Home />} /><Route path="*" element={<Navigate to="/home" />} /></Routes></BrowserRouter>;',
+          "}",
+        ].join("\n"),
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase1, dir], { cwd: dir, env })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase3, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      await expect(access(join(dir, "generate-build-version.js"))).resolves.toBeUndefined();
+      await expect(access(join(dir, "webpack", "webpack.dev.js"))).resolves.toBeUndefined();
+
+      const pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as {
+        devDependencies: Record<string, string>;
+      };
+      expect(pkg.devDependencies["@types/lodash"]).not.toBe("latest");
+
+      const tsconfig = JSON.parse(await readFile(join(dir, "tsconfig.json"), "utf8")) as {
+        exclude: string[];
+      };
+      expect(tsconfig.exclude).toContain("webpack");
+
+      const globalDts = await readFile(join(dir, "src", "types", "global.d.ts"), "utf8");
+      expect(globalDts).toContain("Gleap?: unknown;");
+      expect(globalDts).not.toMatch(/\btop\?:/);
+      expect(globalDts).not.toMatch(/\bfocus\?:/);
+
+      const nextConfig = await readFile(join(dir, "next.config.mjs"), "utf8");
+      expect(nextConfig).toContain("API_HOST:");
+      expect(nextConfig).not.toContain("ENCRYPTION_KEY:");
+
+      const providersTsx = await readFile(join(dir, "app", "providers.tsx"), "utf8");
+      expect(providersTsx).not.toContain(": null");
+
+      await expect(access(join(dir, "app", "_newleaf-router.ts"))).resolves.toBeUndefined();
+      await expect(access(join(dir, "app", "home", "page.tsx"))).resolves.toBeUndefined();
+      await expect(access(join(dir, "app", "not-found.tsx"))).resolves.toBeUndefined();
+      await expect(access(join(dir, "app", "error.tsx"))).resolves.toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("v51 Milestone 2: infers class Props/State, function Props without PropTypes, and inline JSX event types", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v51-m2-"));
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "src", "Panel.jsx"),
+        [
+          'import React from "react";',
+          "export class Panel extends React.Component {",
+          "  constructor(props) {",
+          "    super(props);",
+          "    this.state = { open: false, count: 0, items: [] };",
+          "  }",
+          "  render() {",
+          "    return <div>{this.props.heading} {this.state.count}</div>;",
+          "  }",
+          "}",
+          "export const FilterInput = ({ label, limit = 10 }) => {",
+          "  return <input aria-label={label} data-limit={limit} onChange={(e) => console.log(e.target.value)} />;",
+          "};",
+        ].join("\n"),
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const panelTsx = await readFile(join(dir, "src", "Panel.tsx"), "utf8");
+      expect(panelTsx).toContain("export interface PanelProps");
+      expect(panelTsx).toContain("heading?: unknown;");
+      expect(panelTsx).toContain("export interface PanelState");
+      expect(panelTsx).toContain("open: boolean;");
+      expect(panelTsx).toContain("count: number;");
+      expect(panelTsx).toContain("items: unknown[];");
+      expect(panelTsx).toContain("extends React.Component<PanelProps, PanelState>");
+      expect(panelTsx).toContain("export interface FilterInputProps");
+      expect(panelTsx).toContain("limit?: number;");
+      expect(panelTsx).toContain("({ label, limit = 10 }: FilterInputProps)");
+      expect(panelTsx).toContain("(e: React.ChangeEvent<HTMLInputElement>) =>");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

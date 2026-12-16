@@ -467,6 +467,137 @@ function propTypeExprToTs(expr, sf) {
   return { tsType, required };
 }
 
+function inferLiteralTsType(expr) {
+  if (!expr) return "unknown";
+  if (expr.kind === ts.SyntaxKind.TrueKeyword || expr.kind === ts.SyntaxKind.FalseKeyword) {
+    return "boolean";
+  }
+  if (ts.isNumericLiteral(expr)) return "number";
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return "string";
+  if (expr.kind === ts.SyntaxKind.NullKeyword) return "unknown | null";
+  if (ts.isArrayLiteralExpression(expr)) return "unknown[]";
+  if (ts.isObjectLiteralExpression(expr)) return "Record<string, unknown>";
+  return "unknown";
+}
+
+function containsJsxNode(node) {
+  let found = false;
+  function visit(n) {
+    if (found) return;
+    if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(n, visit);
+  }
+  ts.forEachChild(node, visit);
+  return found;
+}
+
+function inferClassInterfaces(classDecl, compName) {
+  const stateFields = new Map();
+  const propKeys = new Set();
+
+  function visit(n) {
+    if (
+      ts.isPropertyDeclaration(n) &&
+      ts.isIdentifier(n.name) &&
+      n.name.text === "state" &&
+      n.initializer &&
+      ts.isObjectLiteralExpression(n.initializer)
+    ) {
+      for (const p of n.initializer.properties) {
+        if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name)) {
+          stateFields.set(p.name.text, inferLiteralTsType(p.initializer));
+        } else if (ts.isShorthandPropertyAssignment(p)) {
+          stateFields.set(p.name.text, "unknown");
+        }
+      }
+    }
+    if (
+      ts.isBinaryExpression(n) &&
+      n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isPropertyAccessExpression(n.left) &&
+      n.left.expression.kind === ts.SyntaxKind.ThisKeyword &&
+      n.left.name.text === "state" &&
+      ts.isObjectLiteralExpression(n.right)
+    ) {
+      for (const p of n.right.properties) {
+        if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name)) {
+          stateFields.set(p.name.text, inferLiteralTsType(p.initializer));
+        } else if (ts.isShorthandPropertyAssignment(p)) {
+          stateFields.set(p.name.text, "unknown");
+        }
+      }
+    }
+    if (
+      ts.isPropertyAccessExpression(n) &&
+      ts.isPropertyAccessExpression(n.expression) &&
+      n.expression.expression.kind === ts.SyntaxKind.ThisKeyword &&
+      n.expression.name.text === "props"
+    ) {
+      propKeys.add(n.name.text);
+    }
+    ts.forEachChild(n, visit);
+  }
+  ts.forEachChild(classDecl, visit);
+
+  const propsIfaceName = `${compName}Props`;
+  const stateIfaceName = `${compName}State`;
+  const propsLines = [...propKeys].sort().map((k) => `  ${k}?: unknown;`);
+  propsLines.push("  [key: string]: unknown;");
+  const stateLines = [...stateFields.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, t]) => `  ${k}: ${t};`);
+  stateLines.push("  [key: string]: unknown;");
+
+  return {
+    propsIfaceName,
+    stateIfaceName,
+    propsText: `/** Props for ${compName}. */\nexport interface ${propsIfaceName} {\n${propsLines.join("\n")}\n}\n`,
+    stateText: `/** State for ${compName}. */\nexport interface ${stateIfaceName} {\n${stateLines.join("\n")}\n}\n`,
+  };
+}
+
+function inferFunctionPropsInterface(fnNode, compName) {
+  const firstParam = fnNode.parameters?.[0];
+  if (!firstParam || firstParam.type || fnNode.parameters.length !== 1) return null;
+  if (!containsJsxNode(fnNode)) return null;
+
+  const fields = new Map();
+  if (ts.isObjectBindingPattern(firstParam.name)) {
+    for (const el of firstParam.name.elements) {
+      if (ts.isIdentifier(el.name)) {
+        fields.set(el.name.text, el.initializer ? inferLiteralTsType(el.initializer) : "unknown");
+      }
+    }
+  } else if (ts.isIdentifier(firstParam.name)) {
+    const paramName = firstParam.name.text;
+    function visit(n) {
+      if (
+        ts.isPropertyAccessExpression(n) &&
+        ts.isIdentifier(n.expression) &&
+        n.expression.text === paramName
+      ) {
+        fields.set(n.name.text, "unknown");
+      }
+      ts.forEachChild(n, visit);
+    }
+    ts.forEachChild(fnNode, visit);
+  }
+
+  if (fields.size === 0) return null;
+  const ifaceName = `${compName}Props`;
+  const lines = [...fields.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, t]) => `  ${k}?: ${t};`);
+  lines.push("  [key: string]: unknown;");
+  return {
+    ifaceName,
+    ifaceText: `/** Props for ${compName}. */\nexport interface ${ifaceName} {\n${lines.join("\n")}\n}\n`,
+  };
+}
+
 function enhanceTypeScriptSource(source, relPath) {
   let out = source;
 
@@ -481,10 +612,22 @@ function enhanceTypeScriptSource(source, relPath) {
   );
   out = out.replace(/^module\.exports\s*=\s*([A-Za-z_$][\w$]*)\s*;?$/gm, "export default $1;");
 
-  // 2. Annotate untyped useState(null), useState([]), useRef(null)
+  // 2. Annotate untyped useState(null), useState([]), useRef(null) and inline JSX event handlers
   out = out.replace(/\buseState\(\s*null\s*\)/g, "useState<unknown | null>(null)");
   out = out.replace(/\buseState\(\s*\[\s*\]\s*\)/g, "useState<unknown[]>([])");
   out = out.replace(/\buseRef\(\s*null\s*\)/g, "useRef<HTMLElement | null>(null)");
+  out = out.replace(
+    /\bonChange=\{\(\s*([A-Za-z_$][\w$]*)\s*\)\s*=>/g,
+    "onChange={($1: React.ChangeEvent<HTMLInputElement>) =>",
+  );
+  out = out.replace(
+    /\bonClick=\{\(\s*([A-Za-z_$][\w$]*)\s*\)\s*=>/g,
+    "onClick={($1: React.MouseEvent<HTMLElement>) =>",
+  );
+  out = out.replace(
+    /\bonSubmit=\{\(\s*([A-Za-z_$][\w$]*)\s*\)\s*=>/g,
+    "onSubmit={($1: React.FormEvent<HTMLFormElement>) =>",
+  );
 
   // 3. AST PropTypes -> interface, class Props/State generics, and JSDoc headers on exported symbols
   const hasJsx = /<[A-Za-z][A-Za-z0-9.]*[\s/>]|<\/[A-Za-z][A-Za-z0-9.]*>/.test(out);
@@ -570,7 +713,9 @@ function enhanceTypeScriptSource(source, relPath) {
     const hasDoc = Boolean(ts.getLeadingCommentRanges(out, stmt.getFullStart())?.length);
 
     if (ts.isFunctionDeclaration(stmt) && stmt.name) {
-      const info = propInterfaces.get(stmt.name.text);
+      const info =
+        propInterfaces.get(stmt.name.text) ??
+        (/^[A-Z]/.test(stmt.name.text) ? inferFunctionPropsInterface(stmt, stmt.name.text) : null);
       if (info) {
         const firstParam = stmt.parameters[0];
         if (firstParam && !firstParam.type) {
@@ -587,31 +732,34 @@ function enhanceTypeScriptSource(source, relPath) {
         edits.push({ start, end: start, replacement: `/** ${stmt.name.text}. */\n` });
       }
     } else if (ts.isClassDeclaration(stmt) && stmt.name) {
-      const info = propInterfaces.get(stmt.name.text);
+      const propInfo = propInterfaces.get(stmt.name.text);
+      const inferred = inferClassInterfaces(stmt, stmt.name.text);
       const heritage = stmt.heritageClauses?.[0]?.types?.[0];
       if (heritage && !heritage.typeArguments && /Component|PureComponent/.test(heritage.getText(sf))) {
-        const propsType = info ? info.ifaceName : "Record<string, unknown>";
+        const propsType = propInfo ? propInfo.ifaceName : inferred.propsIfaceName;
         edits.push({
           start: heritage.getEnd(),
           end: heritage.getEnd(),
-          replacement: `<${propsType}, Record<string, unknown>>`,
+          replacement: `<${propsType}, ${inferred.stateIfaceName}>`,
         });
       }
-      if (info) {
-        const start = stmt.getStart(sf);
-        edits.push({ start, end: start, replacement: `${info.ifaceText}\n` });
-      } else if (isExported && !hasDoc) {
-        const start = stmt.getStart(sf);
-        edits.push({ start, end: start, replacement: `/** ${stmt.name.text} component. */\n` });
-      }
+      const start = stmt.getStart(sf);
+      const ifacePrefix = propInfo
+        ? `${propInfo.ifaceText}\n${inferred.stateText}\n`
+        : `${inferred.propsText}\n${inferred.stateText}\n`;
+      edits.push({ start, end: start, replacement: ifacePrefix });
     } else if (ts.isVariableStatement(stmt)) {
       for (const decl of stmt.declarationList.declarations) {
         if (!ts.isIdentifier(decl.name)) continue;
-        const info = propInterfaces.get(decl.name.text);
-        if (!info) continue;
         let fn = decl.initializer;
         if (fn && ts.isCallExpression(fn) && fn.arguments[0]) fn = fn.arguments[0];
         if (fn && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) {
+          const info =
+            propInterfaces.get(decl.name.text) ??
+            (/^[A-Z]/.test(decl.name.text)
+              ? inferFunctionPropsInterface(fn, decl.name.text)
+              : null);
+          if (!info) continue;
           const firstParam = fn.parameters[0];
           if (firstParam && !firstParam.type) {
             edits.push({
@@ -647,26 +795,48 @@ async function fileExists(p) {
   }
 }
 
+async function collectPkgNodeScripts(root) {
+  const protectedScripts = new Set();
+  try {
+    const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+    const scripts = pkg.scripts && typeof pkg.scripts === "object" ? pkg.scripts : {};
+    for (const cmd of Object.values(scripts)) {
+      if (typeof cmd !== "string") continue;
+      for (const m of cmd.matchAll(/\bnode\s+([A-Za-z0-9_./-]+)/g)) {
+        const target = m[1]?.replace(/^\.\//, "");
+        if (!target) continue;
+        protectedScripts.add(target);
+        if (!target.endsWith(".js")) protectedScripts.add(`${target}.js`);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return protectedScripts;
+}
+
+const protectedNodeScripts = await collectPkgNodeScripts(projectRoot);
+
+function isProtectedLegacyScript(relPath) {
+  return (
+    protectedNodeScripts.has(relPath) ||
+    relPath.startsWith("webpack/") ||
+    /(?:^|\/)(?:[^/]+\.config\.|next\.config\.|middleware\.js$|server\.js$)/.test(relPath)
+  );
+}
+
 for (let idx = 0; idx < files.length; idx++) {
   const file = files[idx];
   const original = fileContents[idx];
   const relPath = relative(projectRoot, file).replace(/\\/g, "/");
   let next = transformClientAndEnv(original, relPath, externalGlobals);
-  if (
-    useTs &&
-    !hasFileIgnoreDirective(original) &&
-    !/(?:^|\/)(?:[^/]+\.config\.|next\.config\.|middleware\.js$|server\.js$)/.test(relPath)
-  ) {
+  if (useTs && !hasFileIgnoreDirective(original) && !isProtectedLegacyScript(relPath)) {
     next = enhanceTypeScriptSource(next, relPath);
   }
   if (next !== original) {
     await writeFile(file, next, "utf8");
   }
-  if (
-    useTs &&
-    /\.(?:js|jsx)$/.test(relPath) &&
-    !/(?:^|\/)(?:[^/]+\.config\.|next\.config\.|middleware\.js$|server\.js$)/.test(relPath)
-  ) {
+  if (useTs && /\.(?:js|jsx)$/.test(relPath) && !isProtectedLegacyScript(relPath)) {
     const hasJsx = /<[A-Za-z][A-Za-z0-9.]*[\s/>]|<\/[A-Za-z][A-Za-z0-9.]*>/.test(next);
     const targetExt = hasJsx ? ".tsx" : ".ts";
     const targetFile = file.replace(/\.(?:js|jsx)$/, targetExt);

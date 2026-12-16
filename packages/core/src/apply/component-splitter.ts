@@ -511,8 +511,43 @@ export async function splitMonolithicFile(
   const constStmts: { stmt: ts.Statement; names: string[]; isExported: boolean; text: string }[] =
     [];
   const utilStmts: { stmt: ts.Statement; name: string; isExported: boolean; text: string }[] = [];
+  const renderMethods: {
+    method: ts.MethodDeclaration;
+    origName: string;
+    fnName: string;
+    fnText: string;
+  }[] = [];
 
   for (const stmt of sf.statements) {
+    if (ts.isClassDeclaration(stmt)) {
+      for (const member of stmt.members) {
+        if (
+          ts.isMethodDeclaration(member) &&
+          ts.isIdentifier(member.name) &&
+          /^_render[A-Z]/.test(member.name.text) &&
+          member.body
+        ) {
+          const methodText = source.slice(member.getStart(sf), member.getEnd());
+          if (CLIENT_SIGNALS.test(methodText) || /\bthis\b/.test(methodText)) continue;
+          const refs = collectReferencedIdentifiers(member);
+          const usesLocalOrImport = [...refs].some(
+            (r) => importNames.has(r) || topDeclNames.has(r),
+          );
+          if (usesLocalOrImport) continue;
+          const fnName = `render${member.name.text.slice("_render".length)}`;
+          const paramsText = member.parameters
+            .map((p) => source.slice(p.getStart(sf), p.getEnd()))
+            .join(", ");
+          const bodyText = source.slice(member.body.getStart(sf), member.body.getEnd());
+          renderMethods.push({
+            method: member,
+            origName: member.name.text,
+            fnName,
+            fnText: `export function ${fnName}(${paramsText}) ${bodyText}`,
+          });
+        }
+      }
+    }
     if (ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) {
       const text = source.slice(stmt.getStart(sf), stmt.getEnd());
       const refs = collectReferencedIdentifiers(stmt);
@@ -546,7 +581,12 @@ export async function splitMonolithicFile(
     }
   }
 
-  if (typeStmts.length === 0 && constStmts.length === 0 && utilStmts.length === 0) {
+  if (
+    typeStmts.length === 0 &&
+    constStmts.length === 0 &&
+    utilStmts.length === 0 &&
+    renderMethods.length === 0
+  ) {
     return { changed: false, writtenFiles: [] };
   }
 
@@ -605,23 +645,43 @@ export async function splitMonolithicFile(
     }
   }
 
+  if (renderMethods.length > 0) {
+    const sectionsRel = `${baseNoExt}.sections${ext}`;
+    const reactImport = ext === ".tsx" ? 'import React from "react";\n\n' : "";
+    const sectionsContent = `${reactImport}${renderMethods.map((r) => r.fnText).join("\n\n")}\n`;
+    if (hasZeroParseDiagnostics(sectionsRel, sectionsContent)) {
+      await writeFile(resolve(projectRoot, sectionsRel), sectionsContent, "utf8");
+      writtenFiles.push(sectionsRel);
+      importBlocks.push(
+        `import { ${renderMethods.map((r) => r.fnName).join(", ")} } from "./${baseFileName}.sections";`,
+      );
+    }
+  }
+
   if (writtenFiles.length === 0) {
     return { changed: false, writtenFiles: [] };
   }
 
+  const removeNodes = new Set<ts.Node>([...removeSet, ...renderMethods.map((r) => r.method)]);
   const chunks: string[] = [];
   let cursor = 0;
-  for (const stmt of sf.statements) {
-    if (removeSet.has(stmt)) {
-      chunks.push(source.slice(cursor, stmt.getFullStart()));
-      cursor = stmt.getEnd();
+  function walkRemovals(node: ts.Node) {
+    if (removeNodes.has(node)) {
+      chunks.push(source.slice(cursor, node.getFullStart()));
+      cursor = node.getEnd();
+      return;
     }
+    ts.forEachChild(node, walkRemovals);
   }
+  walkRemovals(sf);
   chunks.push(source.slice(cursor));
   let parentOut = chunks
     .join("")
     .replace(/\n{3,}/g, "\n\n")
     .trimStart();
+  for (const rm of renderMethods) {
+    parentOut = parentOut.replace(new RegExp(`\\bthis\\.${rm.origName}\\b`, "g"), rm.fnName);
+  }
 
   const linkText = `${importBlocks.join("\n")}\n`;
   const parentSf = ts.createSourceFile(

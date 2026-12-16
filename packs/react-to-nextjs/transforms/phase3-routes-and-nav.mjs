@@ -271,6 +271,15 @@ for (const file of files) {
   }
 }
 
+if (needsRouterCompat) {
+  const compatTarget = join(projectRoot, compatFileRel);
+  const compatCode = isTs
+    ? `"use client";\n\nimport { useEffect } from "react";\nimport { usePathname, useRouter, useSearchParams } from "next/navigation";\n\nexport function useNavigate() {\n  const router = useRouter();\n  return (to: string | number, options?: { replace?: boolean }) => {\n    if (typeof to === "number") {\n      if (to < 0) router.back();\n      else router.forward();\n      return;\n    }\n    if (options?.replace) router.replace(to);\n    else router.push(to);\n  };\n}\n\nexport function useHistory() {\n  const router = useRouter();\n  return {\n    push: (to: string) => router.push(to),\n    replace: (to: string) => router.replace(to),\n    goBack: () => router.back(),\n    goForward: () => router.forward(),\n  };\n}\n\nexport function useLocation() {\n  const pathname = usePathname() || "/";\n  const searchParams = useSearchParams();\n  const qs = searchParams?.toString();\n  return {\n    pathname,\n    search: qs ? \`?\${qs}\` : "",\n    hash: typeof window !== "undefined" ? window.location.hash : "",\n    state: null,\n    key: "default",\n  };\n}\n\nexport function Navigate({ to, replace }: { to: string; replace?: boolean }) {\n  const router = useRouter();\n  useEffect(() => {\n    if (replace) router.replace(to);\n    else router.push(to);\n  }, [router, to, replace]);\n  return null;\n}\n`
+    : `"use client";\n\nimport { useEffect } from "react";\nimport { usePathname, useRouter, useSearchParams } from "next/navigation";\n\nexport function useNavigate() {\n  const router = useRouter();\n  return (to, options) => {\n    if (typeof to === "number") {\n      if (to < 0) router.back();\n      else router.forward();\n      return;\n    }\n    if (options?.replace) router.replace(to);\n    else router.push(to);\n  };\n}\n\nexport function useHistory() {\n  const router = useRouter();\n  return {\n    push: (to) => router.push(to),\n    replace: (to) => router.replace(to),\n    goBack: () => router.back(),\n    goForward: () => router.forward(),\n  };\n}\n\nexport function useLocation() {\n  const pathname = usePathname() || "/";\n  const searchParams = useSearchParams();\n  const qs = searchParams?.toString();\n  return {\n    pathname,\n    search: qs ? \`?\${qs}\` : "",\n    hash: typeof window !== "undefined" ? window.location.hash : "",\n    state: null,\n    key: "default",\n  };\n}\n\nexport function Navigate({ to, replace }) {\n  const router = useRouter();\n  useEffect(() => {\n    if (replace) router.replace(to);\n    else router.push(to);\n  }, [router, to, replace]);\n  return null;\n}\n`;
+  await mkdir(join(projectRoot, "app"), { recursive: true });
+  await writeFile(compatTarget, compatCode, "utf8");
+}
+
 const dynamicSlugByParent = new Map();
 const sortedRoutes = [...discoveredRoutes].sort((a, b) => {
   const aWild = a.routePath.includes("*") || a.routePath.includes("?") ? 1 : 0;
@@ -732,19 +741,18 @@ for (const file of files) {
 }
 const mwTs = join(projectRoot, "middleware.ts");
 const mwJs = join(projectRoot, "middleware.js");
-if (needsRouterCompat) {
-  const compatTarget = join(projectRoot, compatFileRel);
-  const compatCode = isTs
-    ? `"use client";\n\nimport { useEffect } from "react";\nimport { usePathname, useRouter, useSearchParams } from "next/navigation";\n\nexport function useNavigate() {\n  const router = useRouter();\n  return (to: string | number, options?: { replace?: boolean }) => {\n    if (typeof to === "number") {\n      if (to < 0) router.back();\n      else router.forward();\n      return;\n    }\n    if (options?.replace) router.replace(to);\n    else router.push(to);\n  };\n}\n\nexport function useHistory() {\n  const router = useRouter();\n  return {\n    push: (to: string) => router.push(to),\n    replace: (to: string) => router.replace(to),\n    goBack: () => router.back(),\n    goForward: () => router.forward(),\n  };\n}\n\nexport function useLocation() {\n  const pathname = usePathname() || "/";\n  const searchParams = useSearchParams();\n  const qs = searchParams?.toString();\n  return {\n    pathname,\n    search: qs ? \`?\${qs}\` : "",\n    hash: typeof window !== "undefined" ? window.location.hash : "",\n    state: null,\n    key: "default",\n  };\n}\n\nexport function Navigate({ to, replace }: { to: string; replace?: boolean }) {\n  const router = useRouter();\n  useEffect(() => {\n    if (replace) router.replace(to);\n    else router.push(to);\n  }, [router, to, replace]);\n  return null;\n}\n`
-    : `"use client";\n\nimport { useEffect } from "react";\nimport { usePathname, useRouter, useSearchParams } from "next/navigation";\n\nexport function useNavigate() {\n  const router = useRouter();\n  return (to, options) => {\n    if (typeof to === "number") {\n      if (to < 0) router.back();\n      else router.forward();\n      return;\n    }\n    if (options?.replace) router.replace(to);\n    else router.push(to);\n  };\n}\n\nexport function useHistory() {\n  const router = useRouter();\n  return {\n    push: (to) => router.push(to),\n    replace: (to) => router.replace(to),\n    goBack: () => router.back(),\n    goForward: () => router.forward(),\n  };\n}\n\nexport function useLocation() {\n  const pathname = usePathname() || "/";\n  const searchParams = useSearchParams();\n  const qs = searchParams?.toString();\n  return {\n    pathname,\n    search: qs ? \`?\${qs}\` : "",\n    hash: typeof window !== "undefined" ? window.location.hash : "",\n    state: null,\n    key: "default",\n  };\n}\n\nexport function Navigate({ to, replace }) {\n  const router = useRouter();\n  useEffect(() => {\n    if (replace) router.replace(to);\n    else router.push(to);\n  }, [router, to, replace]);\n  return null;\n}\n`;
-  await mkdir(join(projectRoot, "app"), { recursive: true });
-  await writeFile(compatTarget, compatCode, "utf8");
-}
 
 // Check if any non-entrypoint file still needs BrowserRouter / react-router-dom; if not, strip BrowserRouter from app/providers.*
 const rootRouterFiles = new Set(
-  [...discoveredRoutes.map((r) => r.file), "src/App.tsx", "src/App.jsx", "src/App.js", "src/client/client.js"]
-    .filter(Boolean),
+  [
+    ...discoveredRoutes.map((r) => relative(projectRoot, r.sourceFile).replace(/\\/g, "/")),
+    "src/App.tsx",
+    "src/App.jsx",
+    "src/App.js",
+    "src/client/client.tsx",
+    "src/client/client.jsx",
+    "src/client/client.js",
+  ].filter(Boolean),
 );
 let remainingRouterFiles = 0;
 for (const file of files) {
@@ -765,8 +773,8 @@ if (remainingRouterFiles === 0) {
         .replace(/import\s*\{\s*useEffect,\s*useState\s*\}\s*from\s*["']react["'];?\n?/g, "")
         .replace(/import\s*\{\s*BrowserRouter\s*\}\s*from\s*["']react-router-dom["'];?\n?/g, "")
         .replace(/  const \[mounted, setMounted\] = useState\(false\);\n  useEffect\(\(\) => \{\n    setMounted\(true\);\n  \}, \[\]\);\n/g, "")
-        .replace(/\{mounted \? <BrowserRouter>\{children\}<\/BrowserRouter> : null\}/g, "{children}")
-        .replace(/\(mounted \? <BrowserRouter>\{children\}<\/BrowserRouter> : null\)/g, "{children}");
+        .replace(/\{mounted \? <BrowserRouter>\{children\}<\/BrowserRouter> : (?:null|children)\}/g, "{children}")
+        .replace(/\(mounted \? <BrowserRouter>\{children\}<\/BrowserRouter> : (?:null|children)\)/g, "{children}");
       await writeFile(provPath, provSrc, "utf8");
     }
   }
