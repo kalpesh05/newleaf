@@ -113,12 +113,14 @@ function routePathToAppDir(routePath, dynamicSlugByParent) {
   return outSegs.join("/");
 }
 
-const ROUTER_COMPAT_SPECIFIERS = new Set(["useNavigate", "useLocation", "useParams", "Navigate"]);
+const ROUTER_COMPAT_SPECIFIERS = new Set(["useNavigate", "useLocation", "useHistory", "Navigate"]);
+const NEXT_NAV_DIRECT_SPECIFIERS = new Set(["useParams", "useSearchParams"]);
 
 function rewriteRouterLinks(source, compatImportPath) {
   let out = source;
   let usedCompat = false;
   if (/from\s+["']react-router-dom["']/.test(out)) {
+    let rewroteNavLink = false;
     out = out.replace(
       /import\s*\{([^}]+)\}\s*from\s*["']react-router-dom["'];?/g,
       (full, specList) => {
@@ -127,21 +129,33 @@ function rewriteRouterLinks(source, compatImportPath) {
           .map((s) => s.trim())
           .filter(Boolean);
         let hasLink = false;
+        let hasNavLink = false;
+        const nextNavParts = [];
         const compatParts = [];
         const remainingParts = [];
         for (const p of parts) {
           const baseName = p.split(/\s+as\s+/)[0].trim();
           if (baseName === "Link" && p === "Link") {
             hasLink = true;
+          } else if (baseName === "NavLink" && p === "NavLink") {
+            hasNavLink = true;
+            rewroteNavLink = true;
+          } else if (NEXT_NAV_DIRECT_SPECIFIERS.has(baseName)) {
+            nextNavParts.push(p);
           } else if (ROUTER_COMPAT_SPECIFIERS.has(baseName)) {
             compatParts.push(p);
           } else {
             remainingParts.push(p);
           }
         }
-        if (!hasLink && compatParts.length === 0) return full;
+        if (!hasLink && !hasNavLink && nextNavParts.length === 0 && compatParts.length === 0) {
+          return full;
+        }
         const lines = [];
-        if (hasLink) lines.push('import Link from "next/link";');
+        if (hasLink || hasNavLink) lines.push('import Link from "next/link";');
+        if (nextNavParts.length > 0) {
+          lines.push(`import { ${nextNavParts.join(", ")} } from "next/navigation";`);
+        }
         if (compatParts.length > 0) {
           usedCompat = true;
           lines.push(`import { ${compatParts.join(", ")} } from "${compatImportPath}";`);
@@ -152,6 +166,10 @@ function rewriteRouterLinks(source, compatImportPath) {
         return lines.join("\n");
       },
     );
+    if (rewroteNavLink) {
+      out = out.replace(/<NavLink(\b[^>]*?)>/g, (m, attrs) => `<Link${attrs.replace(/\bto=/g, "href=")}>`);
+      out = out.replace(/<\/NavLink>/g, "</Link>");
+    }
     if (/import\s+Link\s+from\s+["']next\/link["'];/.test(out)) {
       out = out.replace(/<Link(\s+[^>]*?)\bto=/g, "<Link$1href=");
     }
@@ -553,27 +571,12 @@ if (!(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
       }
       if (!rootCreated && /export\s+default\s+/.test(entrySrc)) {
         const importPath = `../${entryRel.replace(/\.(tsx|jsx|ts|js)$/, "")}`;
-        const providersAlreadyHasRouter =
-          (await exists(join(projectRoot, "app", "providers.tsx"))) ||
-          (await exists(join(projectRoot, "app", "providers.jsx")));
-        const usesRouterWithoutProvider =
-          !providersAlreadyHasRouter &&
-          /from\s+["']react-router-dom["']/.test(entrySrc) &&
-          !/<(?:BrowserRouter|HashRouter|MemoryRouter)\b/.test(entrySrc);
         await mkdir(join(projectRoot, "app"), { recursive: true });
-        if (usesRouterWithoutProvider) {
-          await writeFile(
-            join(projectRoot, "app", `page.${pageExt}`),
-            `"use client";\n\nimport { useEffect, useState } from "react";\nimport { BrowserRouter } from "react-router-dom";\nimport RootEntry from "${importPath}";\n\nexport default function HomePage() {\n  const [mounted, setMounted] = useState(false);\n  useEffect(() => {\n    setMounted(true);\n  }, []);\n  if (!mounted) return null;\n  return (\n    <BrowserRouter>\n      <RootEntry />\n    </BrowserRouter>\n  );\n}\n`,
-            "utf8",
-          );
-        } else {
-          await writeFile(
-            join(projectRoot, "app", `page.${pageExt}`),
-            `import RootEntry from "${importPath}";\n\nexport default function HomePage() {\n  return <RootEntry />;\n}\n`,
-            "utf8",
-          );
-        }
+        await writeFile(
+          join(projectRoot, "app", `page.${pageExt}`),
+          `import RootEntry from "${importPath}";\n\nexport default function HomePage() {\n  return <RootEntry />;\n}\n`,
+          "utf8",
+        );
         rootCreated = true;
       }
       if (rootCreated) break;
@@ -607,10 +610,41 @@ const mwJs = join(projectRoot, "middleware.js");
 if (needsRouterCompat) {
   const compatTarget = join(projectRoot, compatFileRel);
   const compatCode = isTs
-    ? `"use client";\n\nimport { useEffect } from "react";\nimport { useParams as useNextParams, usePathname, useRouter, useSearchParams } from "next/navigation";\n\nexport function useNavigate() {\n  const router = useRouter();\n  return (to: string | number, options?: { replace?: boolean }) => {\n    if (typeof to === "number") {\n      if (to < 0) router.back();\n      else router.forward();\n      return;\n    }\n    if (options?.replace) router.replace(to);\n    else router.push(to);\n  };\n}\n\nexport function useLocation() {\n  const pathname = usePathname() || "/";\n  const searchParams = useSearchParams();\n  const qs = searchParams?.toString();\n  return {\n    pathname,\n    search: qs ? \`?\${qs}\` : "",\n    hash: typeof window !== "undefined" ? window.location.hash : "",\n    state: null,\n    key: "default",\n  };\n}\n\nexport function useParams() {\n  return useNextParams() || {};\n}\n\nexport function Navigate({ to, replace }: { to: string; replace?: boolean }) {\n  const router = useRouter();\n  useEffect(() => {\n    if (replace) router.replace(to);\n    else router.push(to);\n  }, [router, to, replace]);\n  return null;\n}\n`
-    : `"use client";\n\nimport { useEffect } from "react";\nimport { useParams as useNextParams, usePathname, useRouter, useSearchParams } from "next/navigation";\n\nexport function useNavigate() {\n  const router = useRouter();\n  return (to, options) => {\n    if (typeof to === "number") {\n      if (to < 0) router.back();\n      else router.forward();\n      return;\n    }\n    if (options?.replace) router.replace(to);\n    else router.push(to);\n  };\n}\n\nexport function useLocation() {\n  const pathname = usePathname() || "/";\n  const searchParams = useSearchParams();\n  const qs = searchParams?.toString();\n  return {\n    pathname,\n    search: qs ? \`?\${qs}\` : "",\n    hash: typeof window !== "undefined" ? window.location.hash : "",\n    state: null,\n    key: "default",\n  };\n}\n\nexport function useParams() {\n  return useNextParams() || {};\n}\n\nexport function Navigate({ to, replace }) {\n  const router = useRouter();\n  useEffect(() => {\n    if (replace) router.replace(to);\n    else router.push(to);\n  }, [router, to, replace]);\n  return null;\n}\n`;
+    ? `"use client";\n\nimport { useEffect } from "react";\nimport { usePathname, useRouter, useSearchParams } from "next/navigation";\n\nexport function useNavigate() {\n  const router = useRouter();\n  return (to: string | number, options?: { replace?: boolean }) => {\n    if (typeof to === "number") {\n      if (to < 0) router.back();\n      else router.forward();\n      return;\n    }\n    if (options?.replace) router.replace(to);\n    else router.push(to);\n  };\n}\n\nexport function useHistory() {\n  const router = useRouter();\n  return {\n    push: (to: string) => router.push(to),\n    replace: (to: string) => router.replace(to),\n    goBack: () => router.back(),\n    goForward: () => router.forward(),\n  };\n}\n\nexport function useLocation() {\n  const pathname = usePathname() || "/";\n  const searchParams = useSearchParams();\n  const qs = searchParams?.toString();\n  return {\n    pathname,\n    search: qs ? \`?\${qs}\` : "",\n    hash: typeof window !== "undefined" ? window.location.hash : "",\n    state: null,\n    key: "default",\n  };\n}\n\nexport function Navigate({ to, replace }: { to: string; replace?: boolean }) {\n  const router = useRouter();\n  useEffect(() => {\n    if (replace) router.replace(to);\n    else router.push(to);\n  }, [router, to, replace]);\n  return null;\n}\n`
+    : `"use client";\n\nimport { useEffect } from "react";\nimport { usePathname, useRouter, useSearchParams } from "next/navigation";\n\nexport function useNavigate() {\n  const router = useRouter();\n  return (to, options) => {\n    if (typeof to === "number") {\n      if (to < 0) router.back();\n      else router.forward();\n      return;\n    }\n    if (options?.replace) router.replace(to);\n    else router.push(to);\n  };\n}\n\nexport function useHistory() {\n  const router = useRouter();\n  return {\n    push: (to) => router.push(to),\n    replace: (to) => router.replace(to),\n    goBack: () => router.back(),\n    goForward: () => router.forward(),\n  };\n}\n\nexport function useLocation() {\n  const pathname = usePathname() || "/";\n  const searchParams = useSearchParams();\n  const qs = searchParams?.toString();\n  return {\n    pathname,\n    search: qs ? \`?\${qs}\` : "",\n    hash: typeof window !== "undefined" ? window.location.hash : "",\n    state: null,\n    key: "default",\n  };\n}\n\nexport function Navigate({ to, replace }) {\n  const router = useRouter();\n  useEffect(() => {\n    if (replace) router.replace(to);\n    else router.push(to);\n  }, [router, to, replace]);\n  return null;\n}\n`;
   await mkdir(join(projectRoot, "app"), { recursive: true });
   await writeFile(compatTarget, compatCode, "utf8");
+}
+
+// Check if any non-entrypoint file still needs BrowserRouter / react-router-dom; if not, strip BrowserRouter from app/providers.*
+const rootRouterFiles = new Set(
+  [...discoveredRoutes.map((r) => r.file), "src/App.tsx", "src/App.jsx", "src/App.js", "src/client/client.js"]
+    .filter(Boolean),
+);
+let remainingRouterFiles = 0;
+for (const file of files) {
+  const rel = relative(projectRoot, file).replace(/\\/g, "/");
+  if (rel.startsWith("app/") || rootRouterFiles.has(rel)) continue;
+  const src = await readFile(file, "utf8");
+  if (/from\s+["']react-router-dom["']/.test(src)) {
+    remainingRouterFiles += 1;
+  }
+}
+if (remainingRouterFiles === 0) {
+  for (const provName of ["providers.tsx", "providers.jsx"]) {
+    const provPath = join(projectRoot, "app", provName);
+    if (!(await exists(provPath))) continue;
+    let provSrc = await readFile(provPath, "utf8");
+    if (provSrc.includes("BrowserRouter")) {
+      provSrc = provSrc
+        .replace(/import\s*\{\s*useEffect,\s*useState\s*\}\s*from\s*["']react["'];?\n?/g, "")
+        .replace(/import\s*\{\s*BrowserRouter\s*\}\s*from\s*["']react-router-dom["'];?\n?/g, "")
+        .replace(/  const \[mounted, setMounted\] = useState\(false\);\n  useEffect\(\(\) => \{\n    setMounted\(true\);\n  \}, \[\]\);\n/g, "")
+        .replace(/\{mounted \? <BrowserRouter>\{children\}<\/BrowserRouter> : null\}/g, "{children}")
+        .replace(/\(mounted \? <BrowserRouter>\{children\}<\/BrowserRouter> : null\)/g, "{children}");
+      await writeFile(provPath, provSrc, "utf8");
+    }
+  }
 }
 if (detectedGuards.length > 0 && !(await exists(mwTs)) && !(await exists(mwJs))) {
   const mwExt = isTs ? "ts" : "js";

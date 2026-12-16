@@ -253,7 +253,8 @@ describe("planner", () => {
         access(join(dir, "app", "admin", "[id]", "users", "page.jsx")),
       ).resolves.toBeUndefined();
       const homePage = await readFile(join(dir, "app", "page.jsx"), "utf8");
-      expect(homePage).toContain("<BrowserRouter>");
+      expect(homePage).not.toContain("<BrowserRouter>");
+      expect(homePage).toContain("export default function HomePage()");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -813,8 +814,9 @@ describe("planner", () => {
 
       const widget = await readFile(join(dir, "src", "NavWidget.jsx"), "utf8");
       expect(widget).toContain('import Link from "next/link";');
+      expect(widget).toContain('import { useParams } from "next/navigation";');
       expect(widget).toContain(
-        'import { useNavigate, useLocation, useParams, Navigate } from "../app/_newleaf-router";',
+        'import { useNavigate, useLocation, Navigate } from "../app/_newleaf-router";',
       );
       expect(widget).toContain('<Link href="/dashboard">');
       expect(widget).not.toContain('from "react-router-dom"');
@@ -1603,6 +1605,66 @@ describe("planner", () => {
       expect(preflight).toBeDefined();
       expect(preflight).toContain("React #284");
       expect(preflight).toContain("React #300");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Milestone 1: migrates NavLink/useParams/useSearchParams/useHistory to Next.js and removes BrowserRouter from app/providers", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-m1-native-nav-"));
+    try {
+      const phase1 = resolve(
+        __dirname,
+        "../../../packs/react-to-nextjs/transforms/phase1-foundation.mjs",
+      );
+      const phase3 = resolve(
+        __dirname,
+        "../../../packs/react-to-nextjs/transforms/phase3-routes-and-nav.mjs",
+      );
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "app",
+          dependencies: { react: "18.3.1", "react-router-dom": "^6.0.0", "react-redux": "^8.0.0" },
+        }),
+      );
+      await writeFile(join(dir, "src", "store.js"), "export const store = {};\n");
+      await writeFile(
+        join(dir, "src", "Header.jsx"),
+        [
+          'import { NavLink, useParams, useSearchParams, useHistory } from "react-router-dom";',
+          "export function Header() {",
+          "  const { id } = useParams();",
+          "  const [sp] = useSearchParams();",
+          "  const history = useHistory();",
+          '  return <NavLink to="/home" onClick={() => history.push("/x")}>{id}{sp.get("q")}</NavLink>;',
+          "}",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "App.jsx"),
+        [
+          'import { Routes, Route } from "react-router-dom";',
+          'import { Header } from "./Header";',
+          'export default function App() { return <Routes><Route path="/header" element={<Header />} /></Routes>; }',
+        ].join("\n"),
+      );
+
+      expect((await runCommand("node", [phase1, dir], { cwd: dir })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase3, dir], { cwd: dir })).exitCode).toBe(0);
+
+      const headerAfter = await readFile(join(dir, "src", "Header.jsx"), "utf8");
+      expect(headerAfter).toContain('import Link from "next/link";');
+      expect(headerAfter).toContain(
+        'import { useParams, useSearchParams } from "next/navigation";',
+      );
+      expect(headerAfter).toContain('<Link href="/home"');
+      expect(headerAfter).not.toContain("react-router-dom");
+
+      const providersAfter = await readFile(join(dir, "app", "providers.jsx"), "utf8");
+      expect(providersAfter).not.toContain("BrowserRouter");
+      expect(providersAfter).toContain("<Provider store={store}>{children}</Provider>");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
