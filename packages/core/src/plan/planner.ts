@@ -69,12 +69,64 @@ export const UpgradeStepSchema = z.object({
   refactorTargets: z.array(RefactorTargetSchema).optional(),
 });
 
+export const TsReadinessSummarySchema = z.object({
+  fileCounts: z.object({
+    js: z.number().int().nonnegative(),
+    jsx: z.number().int().nonnegative(),
+    ts: z.number().int().nonnegative(),
+    tsx: z.number().int().nonnegative(),
+    mjs: z.number().int().nonnegative(),
+    cjs: z.number().int().nonnegative(),
+  }),
+  cjsFiles: z.array(z.string()),
+  propTypesFiles: z.array(z.string()),
+  classComponentFiles: z.array(z.string()),
+  untypedHookHotspots: z.array(
+    z.object({
+      file: z.string(),
+      signals: z.array(z.string()),
+    }),
+  ),
+  missingTypesPackages: z.array(z.string()),
+  windowGlobals: z.array(z.string()),
+});
+
+export const MigrationBreakageSummarySchema = z.object({
+  routeGroups: z.array(
+    z.object({
+      group: z.enum(["(marketing)", "(auth)", "(app)"]),
+      routes: z.array(z.string()),
+    }),
+  ),
+  monolithicSplits: z.array(
+    z.object({
+      file: z.string(),
+      lineCount: z.number().int().nonnegative(),
+      kind: z.enum(["class", "function", "module"]),
+      suggestedOutputs: z.array(z.string()),
+    }),
+  ),
+  suspenseRouterFiles: z.array(z.string()),
+  navLinkActiveFiles: z.array(z.string()),
+  connectHocFiles: z.array(z.string()),
+  envKeyRenameNeeded: z.array(z.string()),
+  browserOnlyDynamicFiles: z.array(z.string()),
+  legacyBundlerPatterns: z.array(
+    z.object({
+      file: z.string(),
+      pattern: z.string(),
+    }),
+  ),
+});
+
 export const UpgradePlanSchema = z.object({
   createdAt: z.string().min(1),
   targets: z.array(z.string()),
   steps: z.array(UpgradeStepSchema),
   warnings: z.array(z.string()),
   architectureInsights: z.array(z.string()).optional(),
+  tsReadiness: TsReadinessSummarySchema.optional(),
+  migrationBreakages: MigrationBreakageSummarySchema.optional(),
 });
 
 const SUBJECT_ALIASES: Record<string, string> = {
@@ -397,11 +449,15 @@ export function buildRefactorTargetsForTarget(
           suggestedOutputFiles: [suggestSplitOutputPath(comp.file, ".client")],
         });
       } else if (comp.hasJsx && comp.isOversized) {
+        const splitPlan = arch.migrationBreakages?.monolithicSplits.find(
+          (m) => m.file === comp.file,
+        );
         targets.push({
           file: comp.file,
           kind: "split-long-component",
           lineCount: comp.lineCount,
           reason: `Oversized JSX component (${String(comp.lineCount)} lines) — decompose into focused subcomponents.`,
+          ...(splitPlan ? { suggestedOutputFiles: splitPlan.suggestedOutputs } : {}),
         });
       }
       if (comp.frameworkPatterns.includes("img-tag")) {
@@ -771,6 +827,8 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
     steps,
     warnings,
     ...(architectureInsights.length > 0 ? { architectureInsights } : {}),
+    ...(arch.tsReadiness ? { tsReadiness: arch.tsReadiness } : {}),
+    ...(arch.migrationBreakages ? { migrationBreakages: arch.migrationBreakages } : {}),
   };
   UpgradePlanSchema.parse(plan);
 
@@ -806,6 +864,97 @@ export function renderPlanTerminal(plan: UpgradePlan): string {
       for (const rt of step.refactorTargets.slice(0, 10)) {
         lines.push(
           `         - [${rt.kind}] ${rt.file} (${String(rt.lineCount)} lines): ${rt.reason}`,
+        );
+      }
+    }
+  }
+
+  if (plan.tsReadiness) {
+    const ts = plan.tsReadiness;
+    const fc = ts.fileCounts;
+    lines.push("");
+    lines.push("TypeScript Readiness Inventory:");
+    lines.push(
+      `  * Source files: ${String(fc.js)} .js, ${String(fc.jsx)} .jsx, ${String(fc.ts)} .ts, ${String(fc.tsx)} .tsx, ${String(fc.cjs)} .cjs, ${String(fc.mjs)} .mjs`,
+    );
+    if (ts.cjsFiles.length > 0) {
+      lines.push(`  * CommonJS modules to convert to ESM: ${String(ts.cjsFiles.length)}`);
+    }
+    if (ts.propTypesFiles.length > 0) {
+      lines.push(
+        `  * PropTypes/defaultProps -> interface targets: ${String(ts.propTypesFiles.length)}`,
+      );
+    }
+    if (ts.classComponentFiles.length > 0) {
+      lines.push(
+        `  * Class components needing Props/State interfaces: ${String(ts.classComponentFiles.length)}`,
+      );
+    }
+    if (ts.untypedHookHotspots.length > 0) {
+      lines.push(
+        `  * Untyped hook/event hotspots: ${String(ts.untypedHookHotspots.length)} file(s)`,
+      );
+    }
+    if (ts.missingTypesPackages.length > 0) {
+      lines.push(`  * Missing @types/* packages: ${ts.missingTypesPackages.join(", ")}`);
+    }
+    if (ts.windowGlobals.length > 0) {
+      lines.push(`  * Window/SDK globals needing global.d.ts: ${ts.windowGlobals.join(", ")}`);
+    }
+  }
+
+  if (plan.migrationBreakages) {
+    const mb = plan.migrationBreakages;
+    const hasBreakages =
+      mb.routeGroups.length > 0 ||
+      mb.monolithicSplits.length > 0 ||
+      mb.suspenseRouterFiles.length > 0 ||
+      mb.navLinkActiveFiles.length > 0 ||
+      mb.connectHocFiles.length > 0 ||
+      mb.envKeyRenameNeeded.length > 0 ||
+      mb.browserOnlyDynamicFiles.length > 0 ||
+      mb.legacyBundlerPatterns.length > 0;
+    if (hasBreakages) {
+      lines.push("");
+      lines.push("Next.js Architecture & Breakage Map:");
+      if (mb.routeGroups.length > 0) {
+        lines.push(
+          `  * Route groups: ${mb.routeGroups.map((g) => `${g.group} (${String(g.routes.length)})`).join(", ")}`,
+        );
+      }
+      if (mb.monolithicSplits.length > 0) {
+        lines.push(
+          `  * Monolithic components (>=300 lines) to split: ${String(mb.monolithicSplits.length)}`,
+        );
+      }
+      if (mb.suspenseRouterFiles.length > 0) {
+        lines.push(
+          `  * useSearchParams/useLocation needing <Suspense>: ${String(mb.suspenseRouterFiles.length)} file(s)`,
+        );
+      }
+      if (mb.navLinkActiveFiles.length > 0) {
+        lines.push(
+          `  * NavLink activeClassName/isActive needing usePathname(): ${String(mb.navLinkActiveFiles.length)} file(s)`,
+        );
+      }
+      if (mb.connectHocFiles.length > 0) {
+        lines.push(
+          `  * Redux connect() HOCs needing "use client": ${String(mb.connectHocFiles.length)} file(s)`,
+        );
+      }
+      if (mb.envKeyRenameNeeded.length > 0) {
+        lines.push(
+          `  * .env keys needing NEXT_PUBLIC_ rename: ${mb.envKeyRenameNeeded.join(", ")}`,
+        );
+      }
+      if (mb.browserOnlyDynamicFiles.length > 0) {
+        lines.push(
+          `  * Browser-only libs needing next/dynamic({ ssr: false }): ${String(mb.browserOnlyDynamicFiles.length)} file(s)`,
+        );
+      }
+      if (mb.legacyBundlerPatterns.length > 0) {
+        lines.push(
+          `  * Legacy bundler patterns: ${String(mb.legacyBundlerPatterns.length)} occurrence(s)`,
         );
       }
     }

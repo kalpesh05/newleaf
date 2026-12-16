@@ -1,5 +1,5 @@
 import { access, readdir, readFile } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import ts from "typescript";
 
 const SKIP_DIRS = new Set([
@@ -28,6 +28,39 @@ export interface ComponentModuleSummary {
   splitCandidate: boolean;
 }
 
+export interface TsReadinessSummary {
+  fileCounts: {
+    js: number;
+    jsx: number;
+    ts: number;
+    tsx: number;
+    mjs: number;
+    cjs: number;
+  };
+  cjsFiles: string[];
+  propTypesFiles: string[];
+  classComponentFiles: string[];
+  untypedHookHotspots: { file: string; signals: string[] }[];
+  missingTypesPackages: string[];
+  windowGlobals: string[];
+}
+
+export interface MigrationBreakageSummary {
+  routeGroups: { group: "(marketing)" | "(auth)" | "(app)"; routes: string[] }[];
+  monolithicSplits: {
+    file: string;
+    lineCount: number;
+    kind: "class" | "function" | "module";
+    suggestedOutputs: string[];
+  }[];
+  suspenseRouterFiles: string[];
+  navLinkActiveFiles: string[];
+  connectHocFiles: string[];
+  envKeyRenameNeeded: string[];
+  browserOnlyDynamicFiles: string[];
+  legacyBundlerPatterns: { file: string; pattern: string }[];
+}
+
 export interface ProjectArchitectureSummary {
   entryPoints: string[];
   ssrRoutes: { path: string; template: string; file: string }[];
@@ -35,6 +68,8 @@ export interface ProjectArchitectureSummary {
   authGuards: { kind: string; file: string; detail: string }[];
   clientEnvVars: string[];
   components: ComponentModuleSummary[];
+  tsReadiness?: TsReadinessSummary;
+  migrationBreakages?: MigrationBreakageSummary;
 }
 
 async function exists(filePath: string): Promise<boolean> {
@@ -168,6 +203,187 @@ function inspectSourceModule(rel: string, content: string): ComponentModuleSumma
  * Inspects entrypoints, SSR vs CSR routes, auth guards/redirects, client env vars,
  * and component/module structure so migration plans reflect the real architecture of the repository.
  */
+const MONOLITHIC_LINE_THRESHOLD = 300;
+
+const STANDARD_WINDOW_PROPS = new Set([
+  "location",
+  "history",
+  "navigator",
+  "document",
+  "innerWidth",
+  "innerHeight",
+  "outerWidth",
+  "outerHeight",
+  "scrollY",
+  "scrollX",
+  "pageYOffset",
+  "pageXOffset",
+  "scrollTo",
+  "open",
+  "close",
+  "alert",
+  "confirm",
+  "prompt",
+  "setTimeout",
+  "clearTimeout",
+  "setInterval",
+  "clearInterval",
+  "requestAnimationFrame",
+  "cancelAnimationFrame",
+  "fetch",
+  "localStorage",
+  "sessionStorage",
+  "addEventListener",
+  "removeEventListener",
+  "dispatchEvent",
+  "matchMedia",
+  "getComputedStyle",
+  "postMessage",
+  "atob",
+  "btoa",
+  "URL",
+  "console",
+  "performance",
+  "crypto",
+  "devicePixelRatio",
+  "screen",
+  "parent",
+  "top",
+  "self",
+  "frameElement",
+  "CustomEvent",
+  "Event",
+]);
+
+const KNOWN_SDK_GLOBALS = [
+  "Gleap",
+  "gist",
+  "mixpanel",
+  "gtag",
+  "dataLayer",
+  "Intercom",
+  "Stripe",
+  "FB",
+];
+
+const PACKAGE_TO_TYPES: Record<string, string> = {
+  react: "@types/react",
+  "react-dom": "@types/react-dom",
+  lodash: "@types/lodash",
+  uuid: "@types/uuid",
+  "react-redux": "@types/react-redux",
+  express: "@types/express",
+  jest: "@types/jest",
+  "js-cookie": "@types/js-cookie",
+  "crypto-js": "@types/crypto-js",
+};
+
+const BROWSER_ONLY_PACKAGES_RE =
+  /from\s+["'](?:draft-js|react-quill|react-rte|react-ace|brace|monaco-editor|leaflet|mapbox-gl|xterm|konva)(?:\/[^"']*)?["']|require\(\s*["'](?:draft-js|react-quill|react-rte|react-ace|brace|monaco-editor|leaflet|mapbox-gl|xterm|konva)(?:\/[^"']*)?["']\s*\)/;
+
+function classifyRouteGroup(routePath: string): "(marketing)" | "(auth)" | "(app)" {
+  const lower = routePath.toLowerCase();
+  if (
+    /^\/(?:login|signin|signup|register|forgot|reset|auth|sso|verify|oauth)(?:\/|$)/.test(lower)
+  ) {
+    return "(auth)";
+  }
+  if (
+    /^\/(?:dashboard|workspace|stack|account|settings|billing|referrals|admin|app|embed|form|views)(?:\/|$)/.test(
+      lower,
+    )
+  ) {
+    return "(app)";
+  }
+  return "(marketing)";
+}
+
+function buildMonolithicSplitSuggestion(
+  rel: string,
+  content: string,
+  comp: ComponentModuleSummary,
+): {
+  file: string;
+  lineCount: number;
+  kind: "class" | "function" | "module";
+  suggestedOutputs: string[];
+} {
+  const dir = dirname(rel) === "." ? "" : `${dirname(rel)}/`;
+  const ext = extname(rel);
+  const rawBase = basename(rel, ext);
+  const base = rawBase === "index" ? basename(dirname(rel)) || "index" : rawBase;
+  const kind: "class" | "function" | "module" = comp.frameworkPatterns.includes("class-component")
+    ? "class"
+    : comp.hasJsx
+      ? "function"
+      : "module";
+
+  const outputs = [
+    `${dir}${base}.types.ts`,
+    `${dir}${base}.constants.ts`,
+    `${dir}${base}.utils.ts`,
+  ];
+
+  const renderMatches = [...content.matchAll(/\b(_render[A-Z][A-Za-z0-9_]*)\s*\(/g)].map(
+    (m) => m[1],
+  );
+  const uniqueRenders = [...new Set(renderMatches)].slice(0, 4);
+  for (const fnName of uniqueRenders) {
+    if (fnName) {
+      const cleanName = fnName.replace(/^_render/, "");
+      outputs.push(`${dir}${cleanName}.tsx`);
+    }
+  }
+
+  return {
+    file: rel,
+    lineCount: comp.lineCount,
+    kind,
+    suggestedOutputs: outputs,
+  };
+}
+
+async function detectMissingTypesPackages(root: string): Promise<string[]> {
+  try {
+    const raw = await readFile(join(root, "package.json"), "utf8");
+    const pkg = JSON.parse(raw) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    const deps = pkg.dependencies ?? {};
+    const devDeps = pkg.devDependencies ?? {};
+    const allDeps = { ...deps, ...devDeps };
+    const missing: string[] = [];
+    for (const [pkgName, typesPkg] of Object.entries(PACKAGE_TO_TYPES)) {
+      if (allDeps[pkgName] && !allDeps[typesPkg]) {
+        missing.push(typesPkg);
+      }
+    }
+    if (!allDeps["@types/node"] && (deps.express || deps.next || allDeps.typescript)) {
+      missing.push("@types/node");
+    }
+    return [...new Set(missing)].sort();
+  } catch {
+    return [];
+  }
+}
+
+async function detectLegacyEnvKeys(root: string): Promise<string[]> {
+  const keys = new Set<string>();
+  for (const envFile of [".env", ".env.local"]) {
+    try {
+      const content = await readFile(join(root, envFile), "utf8");
+      for (const line of content.split(/\r?\n/)) {
+        const match = /^\s*(?:export\s+)?((?:REACT_APP|VITE)_[A-Z0-9_]+)\s*=/.exec(line);
+        if (match?.[1]) keys.add(match[1]);
+      }
+    } catch {
+      // Ignore missing env files
+    }
+  }
+  return [...keys].sort();
+}
+
 export async function analyzeProjectArchitecture(
   projectRoot: string,
 ): Promise<ProjectArchitectureSummary> {
@@ -207,6 +423,20 @@ export async function analyzeProjectArchitecture(
   const clientEnvSet = new Set<string>();
   const components: ComponentModuleSummary[] = [];
 
+  const fileCounts = { js: 0, jsx: 0, ts: 0, tsx: 0, mjs: 0, cjs: 0 };
+  const cjsFiles: string[] = [];
+  const propTypesFiles: string[] = [];
+  const classComponentFiles: string[] = [];
+  const untypedHookHotspots: { file: string; signals: string[] }[] = [];
+  const windowGlobalsSet = new Set<string>();
+
+  const monolithicSplits: MigrationBreakageSummary["monolithicSplits"] = [];
+  const suspenseRouterFiles: string[] = [];
+  const navLinkActiveFiles: string[] = [];
+  const connectHocFiles: string[] = [];
+  const browserOnlyDynamicFiles: string[] = [];
+  const legacyBundlerPatterns: { file: string; pattern: string }[] = [];
+
   for (const file of files) {
     const rel = relative(root, file).replace(/\\/g, "/");
     let content: string;
@@ -216,7 +446,83 @@ export async function analyzeProjectArchitecture(
       continue;
     }
 
-    components.push(inspectSourceModule(rel, content));
+    if (rel.endsWith(".tsx")) fileCounts.tsx += 1;
+    else if (rel.endsWith(".ts")) fileCounts.ts += 1;
+    else if (rel.endsWith(".jsx")) fileCounts.jsx += 1;
+    else if (rel.endsWith(".js")) fileCounts.js += 1;
+    else if (rel.endsWith(".mjs")) fileCounts.mjs += 1;
+    else if (rel.endsWith(".cjs")) fileCounts.cjs += 1;
+
+    const comp = inspectSourceModule(rel, content);
+    components.push(comp);
+
+    if (
+      /\brequire\s*\(\s*["'][^"']+["']\s*\)|\bmodule\.exports\b|\bexports\.[A-Za-z0-9_]+\s*=/.test(
+        content,
+      )
+    ) {
+      cjsFiles.push(rel);
+    }
+    if (/\.propTypes\s*=|\bstatic\s+propTypes\s*=|\.defaultProps\s*=/.test(content)) {
+      propTypesFiles.push(rel);
+    }
+    if (comp.frameworkPatterns.includes("class-component")) {
+      classComponentFiles.push(rel);
+    }
+
+    const hookSignals: string[] = [];
+    if (/\buseState\s*\(\s*null\s*\)/.test(content)) hookSignals.push("useState(null)");
+    if (/\buseState\s*\(\s*\[\s*\]\s*\)/.test(content)) hookSignals.push("useState([])");
+    if (/\buseRef\s*\(\s*null\s*\)/.test(content)) hookSignals.push("useRef(null)");
+    if (
+      /\bon(?:Click|Change|Submit|KeyDown)\s*=\s*\{\s*\(\s*[a-zA-Z_$][\w$]*\s*\)\s*=>/.test(content)
+    ) {
+      hookSignals.push("untyped-event-handler");
+    }
+    if (hookSignals.length > 0 && /\.(?:js|jsx)$/.test(rel)) {
+      untypedHookHotspots.push({ file: rel, signals: hookSignals });
+    }
+
+    for (const m of content.matchAll(/\bwindow\.([A-Za-z_$][A-Za-z0-9_$]*)\b/g)) {
+      const prop = m[1];
+      if (prop && !STANDARD_WINDOW_PROPS.has(prop)) {
+        windowGlobalsSet.add(prop);
+      }
+    }
+    for (const sdk of KNOWN_SDK_GLOBALS) {
+      if (new RegExp(`\\b${sdk}\\b`).test(content)) {
+        windowGlobalsSet.add(sdk);
+      }
+    }
+
+    if (comp.lineCount >= MONOLITHIC_LINE_THRESHOLD && comp.hasJsx) {
+      monolithicSplits.push(buildMonolithicSplitSuggestion(rel, content, comp));
+    }
+
+    if (/\b(?:useSearchParams|useLocation)\s*\(/.test(content)) {
+      suspenseRouterFiles.push(rel);
+    }
+    if (/<NavLink\b[^>]*(?:activeClassName|activeStyle|isActive)/.test(content)) {
+      navLinkActiveFiles.push(rel);
+    }
+    if (/\bconnect\s*\(/.test(content) && /react-redux/.test(content)) {
+      connectHocFiles.push(rel);
+    }
+    if (BROWSER_ONLY_PACKAGES_RE.test(content)) {
+      browserOnlyDynamicFiles.push(rel);
+    }
+    if (/\brequire\.context\s*\(/.test(content)) {
+      legacyBundlerPatterns.push({ file: rel, pattern: "require.context()" });
+    }
+    if (/\bPUBLIC_URL\b/.test(content)) {
+      legacyBundlerPatterns.push({ file: rel, pattern: "PUBLIC_URL" });
+    }
+    if (/import\s*\{[^}]*\bReactComponent\b[^}]*\}\s*from\s*["'][^"']+\.svg["']/.test(content)) {
+      legacyBundlerPatterns.push({ file: rel, pattern: "SVG ReactComponent import" });
+    }
+    if (/\bimport\.meta\.env\.(?:MODE|DEV|PROD|BASE_URL)\b/.test(content)) {
+      legacyBundlerPatterns.push({ file: rel, pattern: "import.meta.env.*" });
+    }
 
     if (rel.startsWith("app/")) continue;
 
@@ -273,6 +579,23 @@ export async function analyzeProjectArchitecture(
     }
   }
 
+  const [missingTypesPackages, envKeyRenameNeeded] = await Promise.all([
+    detectMissingTypesPackages(root),
+    detectLegacyEnvKeys(root),
+  ]);
+
+  const groupBuckets: Record<"(marketing)" | "(auth)" | "(app)", Set<string>> = {
+    "(marketing)": new Set<string>(),
+    "(auth)": new Set<string>(),
+    "(app)": new Set<string>(),
+  };
+  for (const r of [...csrRoutes, ...ssrRoutes]) {
+    groupBuckets[classifyRouteGroup(r.path)].add(r.path);
+  }
+  const routeGroups = (["(marketing)", "(auth)", "(app)"] as const)
+    .filter((group) => groupBuckets[group].size > 0)
+    .map((group) => ({ group, routes: [...groupBuckets[group]].sort() }));
+
   return {
     entryPoints,
     ssrRoutes,
@@ -280,5 +603,24 @@ export async function analyzeProjectArchitecture(
     authGuards,
     clientEnvVars: [...clientEnvSet].sort(),
     components,
+    tsReadiness: {
+      fileCounts,
+      cjsFiles,
+      propTypesFiles,
+      classComponentFiles,
+      untypedHookHotspots,
+      missingTypesPackages,
+      windowGlobals: [...windowGlobalsSet].sort(),
+    },
+    migrationBreakages: {
+      routeGroups,
+      monolithicSplits,
+      suspenseRouterFiles,
+      navLinkActiveFiles,
+      connectHocFiles,
+      envKeyRenameNeeded,
+      browserOnlyDynamicFiles,
+      legacyBundlerPatterns,
+    },
   };
 }

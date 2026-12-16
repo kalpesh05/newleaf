@@ -167,7 +167,14 @@ function rewriteRouterLinks(source, compatImportPath) {
       },
     );
     if (rewroteNavLink) {
-      out = out.replace(/<NavLink(\b[^>]*?)>/g, (m, attrs) => `<Link${attrs.replace(/\bto=/g, "href=")}>`);
+      out = out.replace(/<NavLink(\b[^>]*?)>/g, (m, attrs) => {
+        const cleaned = attrs
+          .replace(/\bto=/g, "href=")
+          .replace(/\s+activeClassName=(?:"[^"]*"|'[^']*'|\{[^}]*\})/g, "")
+          .replace(/\s+activeStyle=\{[^}]*\}/g, "")
+          .replace(/\s+exact(?=\s|>|\/)/g, "");
+        return `<Link${cleaned}>`;
+      });
       out = out.replace(/<\/NavLink>/g, "</Link>");
     }
     if (/import\s+Link\s+from\s+["']next\/link["'];/.test(out)) {
@@ -359,28 +366,59 @@ for (const route of sortedRoutes) {
   const helmetMeta = targetSource ? extractStaticHelmetMetadata(targetSource) : undefined;
   const useClientDynamic = needsSsrFalseDynamic(targetSource);
 
+  const needsSuspense = Boolean(
+    targetSource && /\b(?:useSearchParams|useLocation)\s*\(/.test(targetSource),
+  );
+  const compImport = imp.isDefault
+    ? `import ${route.compName} from "${relFromPage}";`
+    : `import { ${route.compName} } from "${relFromPage}";`;
+  const metaTypeImport = isTs && helmetMeta ? `import type { Metadata } from "next";\n` : "";
+  const metaTypeAnn = isTs ? ": Metadata" : "";
+  const metaBlock = helmetMeta
+    ? `\nexport const metadata${metaTypeAnn} = ${JSON.stringify(helmetMeta, null, 2)};\n`
+    : "";
+  const dynamicSegs = [...subDir.matchAll(/\[(?:\.\.\.)?([A-Za-z0-9_]+)\]/g)]
+    .map((m) => m[1])
+    .filter(Boolean);
+  const hasCatchAll = /\[\[\.\.\./.test(subDir) || /\[\.\.\./.test(subDir);
+  let pagePropsBlock = "";
+  let pageSig = "export default function Page()";
+  if (isTs && dynamicSegs.length > 0) {
+    const paramFields = dynamicSegs
+      .map((seg) => `    ${seg}${hasCatchAll ? "?: string | string[]" : ": string"};`)
+      .join("\n");
+    pagePropsBlock = `\ninterface PageProps {\n  params: Promise<{\n${paramFields}\n  }>;\n  searchParams: Promise<Record<string, string | string[] | undefined>>;\n}\n`;
+    pageSig = "export default async function Page(_props: PageProps)";
+  }
+
   await mkdir(targetDir, { recursive: true });
   if (useClientDynamic) {
+    const clientWrapperFile = join(targetDir, `_client.${pageExt}`);
     const dynamicLoader = imp.isDefault
       ? `const ${route.compName} = dynamic(() => import("${relFromPage}"), { ssr: false });`
       : `const ${route.compName} = dynamic(() => import("${relFromPage}").then((m) => m.${route.compName}), { ssr: false });`;
     await writeFile(
+      clientWrapperFile,
+      `"use client";\n\nimport dynamic from "next/dynamic";\n\n${dynamicLoader}\n\nexport default function ClientWrapper() {\n  return <${route.compName} />;\n}\n`,
+      "utf8",
+    );
+    const suspenseImport = needsSuspense ? 'import { Suspense } from "react";\n' : "";
+    const bodyJsx = needsSuspense
+      ? `<Suspense fallback={null}>\n      <ClientWrapper />\n    </Suspense>`
+      : "<ClientWrapper />";
+    await writeFile(
       targetFile,
-      `"use client";\n\nimport dynamic from "next/dynamic";\n\n${dynamicLoader}\n\nexport default function Page() {\n  return <${route.compName} />;\n}\n`,
+      `${metaTypeImport}${suspenseImport}import ClientWrapper from "./_client";\n${metaBlock}${pagePropsBlock}\n${pageSig} {\n  return ${bodyJsx};\n}\n`,
       "utf8",
     );
   } else {
-    const compImport = imp.isDefault
-      ? `import ${route.compName} from "${relFromPage}";`
-      : `import { ${route.compName} } from "${relFromPage}";`;
-    const metaTypeImport = isTs && helmetMeta ? `import type { Metadata } from "next";\n` : "";
-    const metaTypeAnn = isTs ? ": Metadata" : "";
-    const metaBlock = helmetMeta
-      ? `\nexport const metadata${metaTypeAnn} = ${JSON.stringify(helmetMeta, null, 2)};\n`
-      : "";
+    const suspenseImport = needsSuspense ? 'import { Suspense } from "react";\n' : "";
+    const bodyJsx = needsSuspense
+      ? `<Suspense fallback={null}>\n      <${route.compName} />\n    </Suspense>`
+      : `<${route.compName} />`;
     await writeFile(
       targetFile,
-      `${metaTypeImport}${compImport}\n${metaBlock}\nexport default function Page() {\n  return <${route.compName} />;\n}\n`,
+      `${metaTypeImport}${suspenseImport}${compImport}\n${metaBlock}${pagePropsBlock}\n${pageSig} {\n  return ${bodyJsx};\n}\n`,
       "utf8",
     );
   }
@@ -743,4 +781,58 @@ if (detectedGuards.length > 0 && !(await exists(mwTs)) && !(await exists(mwJs)))
     `import { NextResponse } from "next/server";\n${typeImport}\n// Auth guards detected in: ${detectedGuards.slice(0, 5).join(", ")}\nconst LOGIN_ROUTE = ${JSON.stringify(detectedLoginRoute)};\nconst PUBLIC_PREFIXES = [LOGIN_ROUTE, "/signup", "/forgot", "/resetpassword", "/sso", "/auth", "/api", "/_next", "/favicon.ico"];\n\n// To enforce server-side redirects before client bundles load, set AUTH_COOKIE_NAME=${cookieHint} in .env.local\nexport function middleware(request${reqType}) {\n  const cookieName = process.env.AUTH_COOKIE_NAME;\n  if (!cookieName) {\n    return NextResponse.next();\n  }\n  const { pathname } = request.nextUrl;\n  if (PUBLIC_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(\`\${prefix}/\`))) {\n    return NextResponse.next();\n  }\n  if (!request.cookies.get(cookieName)?.value) {\n    const loginUrl = request.nextUrl.clone();\n    loginUrl.pathname = LOGIN_ROUTE;\n    loginUrl.searchParams.set("next", pathname);\n    return NextResponse.redirect(loginUrl);\n  }\n  return NextResponse.next();\n}\n\nexport const config = {\n  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],\n};\n`,
     "utf8",
   );
+}
+
+// Scaffold app/not-found and app/error boundaries when App Router pages were generated
+if (sortedRoutes.length > 0) {
+  const appDir = join(projectRoot, "app");
+  await mkdir(appDir, { recursive: true });
+  if (
+    !(await exists(join(appDir, "not-found.tsx"))) &&
+    !(await exists(join(appDir, "not-found.jsx")))
+  ) {
+    await writeFile(
+      join(appDir, `not-found.${pageExt}`),
+      [
+        'import Link from "next/link";',
+        "",
+        "/** App-wide 404 Not Found boundary. */",
+        "export default function NotFound() {",
+        "  return (",
+        '    <main style={{ padding: "2rem", textAlign: "center" }}>',
+        "      <h1>Page Not Found</h1>",
+        "      <p>The page you requested could not be found.</p>",
+        '      <Link href="/">Return Home</Link>',
+        "    </main>",
+        "  );",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+  }
+  if (!(await exists(join(appDir, "error.tsx"))) && !(await exists(join(appDir, "error.jsx")))) {
+    const errParam = isTs
+      ? "{ error, reset }: { error: Error & { digest?: string }; reset: () => void }"
+      : "{ error, reset }";
+    await writeFile(
+      join(appDir, `error.${pageExt}`),
+      [
+        '"use client";',
+        "",
+        "/** App-wide client error boundary. */",
+        `export default function Error(${errParam}) {`,
+        "  return (",
+        '    <main style={{ padding: "2rem", textAlign: "center" }}>',
+        "      <h1>Something went wrong</h1>",
+        '      <p>{error?.message || "An unexpected error occurred."}</p>',
+        '      <button type="button" onClick={() => reset()}>Try again</button>',
+        "    </main>",
+        "  );",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+  }
 }

@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import type { MigrationBreakageSummary, TsReadinessSummary } from "./project/architecture.js";
+
 export const SeveritySchema = z.enum(["critical", "high", "medium", "low", "info"]);
 export type Severity = z.infer<typeof SeveritySchema>;
 
@@ -97,6 +99,8 @@ export interface UpgradePlan {
   steps: UpgradeStep[];
   warnings: string[];
   architectureInsights?: string[];
+  tsReadiness?: TsReadinessSummary;
+  migrationBreakages?: MigrationBreakageSummary;
 }
 
 export interface VerifyFailure {

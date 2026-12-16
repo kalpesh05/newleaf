@@ -85,9 +85,32 @@ function propTypeExprToTs(expr, sf) {
   ) {
     tsType = PROP_TYPE_MAP.get(target.name.text) ?? "unknown";
   } else if (ts.isCallExpression(target)) {
-    const raw = target.getText(sf);
-    if (raw.includes("PropTypes.arrayOf")) tsType = "unknown[]";
-    else if (raw.includes("PropTypes.shape")) tsType = "Record<string, unknown>";
+    const callee = target.expression.getText(sf);
+    const arg0 = target.arguments[0];
+    if (callee.endsWith(".arrayOf") && arg0) {
+      const inner = propTypeExprToTs(arg0, sf).tsType;
+      tsType = inner.includes("|") || inner.includes("=>") ? `Array<${inner}>` : `${inner}[]`;
+    } else if ((callee.endsWith(".shape") || callee.endsWith(".exact")) && arg0 && ts.isObjectLiteralExpression(arg0)) {
+      const shapeFields = [];
+      for (const p of arg0.properties) {
+        if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name)) {
+          const inner = propTypeExprToTs(p.initializer, sf);
+          shapeFields.push(`${p.name.text}${inner.required ? "" : "?"}: ${inner.tsType}`);
+        }
+      }
+      tsType = shapeFields.length > 0 ? `{ ${shapeFields.join("; ")} }` : "Record<string, unknown>";
+    } else if (callee.endsWith(".oneOf") && arg0 && ts.isArrayLiteralExpression(arg0)) {
+      const lits = arg0.elements
+        .map((el) => (ts.isStringLiteral(el) || ts.isNumericLiteral(el) ? el.getText(sf) : null))
+        .filter(Boolean);
+      tsType = lits.length > 0 ? lits.join(" | ") : "unknown";
+    } else if (callee.endsWith(".oneOfType") && arg0 && ts.isArrayLiteralExpression(arg0)) {
+      const union = arg0.elements.map((el) => propTypeExprToTs(el, sf).tsType);
+      tsType = union.length > 0 ? [...new Set(union)].join(" | ") : "unknown";
+    } else if (callee.endsWith(".objectOf") && arg0) {
+      const inner = propTypeExprToTs(arg0, sf).tsType;
+      tsType = `Record<string, ${inner}>`;
+    }
   }
   return { tsType, required };
 }
@@ -102,6 +125,8 @@ function transformPropTypesAst(filePath, source) {
   const targetExt = hasJsx ? ".tsx" : ".ts";
   const edits = [];
   const interfacesToEmit = new Map();
+
+  const defaultPropKeys = new Map();
 
   for (const stmt of sf.statements) {
     if (hasNodeIgnoreDirective(sf, stmt)) continue;
@@ -119,7 +144,27 @@ function transformPropTypesAst(filePath, source) {
       continue;
     }
 
-    // 2. Collect `Comp.propTypes = { ... };`
+    // 2. Collect `Comp.defaultProps = { ... };`
+    if (
+      ts.isExpressionStatement(stmt) &&
+      ts.isBinaryExpression(stmt.expression) &&
+      stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isPropertyAccessExpression(stmt.expression.left) &&
+      stmt.expression.left.name.text === "defaultProps" &&
+      ts.isIdentifier(stmt.expression.left.expression) &&
+      ts.isObjectLiteralExpression(stmt.expression.right)
+    ) {
+      const compName = stmt.expression.left.expression.text;
+      const keys = new Set();
+      for (const prop of stmt.expression.right.properties) {
+        if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name)) {
+          keys.add(prop.name.text);
+        }
+      }
+      defaultPropKeys.set(compName, keys);
+    }
+
+    // 3. Collect `Comp.propTypes = { ... };`
     if (
       ts.isExpressionStatement(stmt) &&
       ts.isBinaryExpression(stmt.expression) &&
@@ -131,11 +176,13 @@ function transformPropTypesAst(filePath, source) {
     ) {
       const compName = stmt.expression.left.expression.text;
       const ifaceName = `${compName}Props`;
+      const defaults = defaultPropKeys.get(compName);
       const fields = [];
       for (const prop of stmt.expression.right.properties) {
         if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name)) {
           const { tsType, required } = propTypeExprToTs(prop.initializer, sf);
-          fields.push(`  ${prop.name.text}${required ? "" : "?"}: ${tsType};`);
+          const isOpt = !required || Boolean(defaults?.has(prop.name.text));
+          fields.push(`  ${prop.name.text}${isOpt ? "?" : ""}: ${tsType};`);
         }
       }
       if (fields.length > 0) {
@@ -151,7 +198,7 @@ function transformPropTypesAst(filePath, source) {
     }
   }
 
-  // 3. Annotate matching function components with `: CompProps` and prepend interface
+  // 4. Annotate matching function, arrow/memo/forwardRef, and class components
   for (const stmt of sf.statements) {
     if (hasNodeIgnoreDirective(sf, stmt)) continue;
     if (ts.isFunctionDeclaration(stmt) && stmt.name && interfacesToEmit.has(stmt.name.text)) {
@@ -162,6 +209,39 @@ function transformPropTypesAst(filePath, source) {
           start: firstParam.getEnd(),
           end: firstParam.getEnd(),
           replacement: `: ${info.ifaceName}`,
+        });
+      }
+      const start = stmt.getStart(sf);
+      edits.push({ start, end: start, replacement: `${info.ifaceText}\n` });
+    } else if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(decl.name) || !interfacesToEmit.has(decl.name.text)) continue;
+        const info = interfacesToEmit.get(decl.name.text);
+        let fn = decl.initializer;
+        if (fn && ts.isCallExpression(fn) && fn.arguments[0]) {
+          fn = fn.arguments[0];
+        }
+        if (fn && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) {
+          const firstParam = fn.parameters[0];
+          if (firstParam && !firstParam.type) {
+            edits.push({
+              start: firstParam.getEnd(),
+              end: firstParam.getEnd(),
+              replacement: `: ${info.ifaceName}`,
+            });
+          }
+          const start = stmt.getStart(sf);
+          edits.push({ start, end: start, replacement: `${info.ifaceText}\n` });
+        }
+      }
+    } else if (ts.isClassDeclaration(stmt) && stmt.name && interfacesToEmit.has(stmt.name.text)) {
+      const info = interfacesToEmit.get(stmt.name.text);
+      const heritage = stmt.heritageClauses?.[0]?.types?.[0];
+      if (heritage && !heritage.typeArguments) {
+        edits.push({
+          start: heritage.getEnd(),
+          end: heritage.getEnd(),
+          replacement: `<${info.ifaceName}, Record<string, unknown>>`,
         });
       }
       const start = stmt.getStart(sf);

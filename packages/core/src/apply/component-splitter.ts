@@ -7,7 +7,7 @@ import type { Logger } from "../logger.js";
 import type { RefactorTarget, UpgradeStep } from "../types.js";
 
 const CLIENT_SIGNALS =
-  /\b(?:useState|useEffect|useLayoutEffect|useRef|useContext|useReducer|useMemo|useCallback|useImperativeHandle|useTransition|useDeferredValue|useId|createContext|createRef|window\.|document\.|localStorage\.|sessionStorage\.|navigator\.)|extends\s+(?:React\.)?(?:Component|PureComponent)\b|\bon(?:Click|Change|Submit|KeyDown|KeyUp|MouseEnter|MouseLeave|Focus|Blur)=\s*\{/;
+  /\b(?:useState|useEffect|useLayoutEffect|useRef|useContext|useReducer|useMemo|useCallback|useImperativeHandle|useTransition|useDeferredValue|useId|useNavigate|useRouter|usePathname|useSearchParams|useSelector|useDispatch|createContext|createRef|connect\(|window\.|document\.|localStorage\.|sessionStorage\.|navigator\.)|extends\s+(?:React\.)?(?:Component|PureComponent)\b|\bon(?:Click|Change|Submit|KeyDown|KeyUp|MouseEnter|MouseLeave|Focus|Blur)=\s*\{/;
 
 const FORBIDDEN_WRITE_FILES = new Set([
   "package.json",
@@ -456,6 +456,198 @@ function extractJsonFromText(raw: string): string {
   return raw.trim();
 }
 
+export async function splitMonolithicFile(
+  projectRoot: string,
+  relFile: string,
+): Promise<SplitFileResult> {
+  const normalizedRel = relFile.replace(/\\/g, "/");
+  if (/\.client\.(js|jsx|ts|tsx)$/i.test(normalizedRel)) {
+    return { changed: false, writtenFiles: [] };
+  }
+
+  const absFile = resolve(projectRoot, normalizedRel);
+  if (!(await exists(absFile))) {
+    return { changed: false, writtenFiles: [] };
+  }
+
+  const source = await readFile(absFile, "utf8");
+  if (source.split(/\r?\n/).length < 300) {
+    return { changed: false, writtenFiles: [] };
+  }
+
+  const ext = extname(normalizedRel);
+  const baseNoExt = normalizedRel.slice(0, normalizedRel.length - ext.length);
+  const nonJsxExt = ext === ".tsx" ? ".ts" : ext === ".jsx" ? ".js" : ext;
+  const sf = ts.createSourceFile(
+    normalizedRel,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    getScriptKind(normalizedRel),
+  );
+
+  const importNames = new Set<string>();
+  const topDeclNames = new Set<string>();
+  for (const stmt of sf.statements) {
+    if (ts.isImportDeclaration(stmt) && stmt.importClause) {
+      if (stmt.importClause.name) importNames.add(stmt.importClause.name.text);
+      const nb = stmt.importClause.namedBindings;
+      if (nb && ts.isNamedImports(nb)) {
+        for (const el of nb.elements) importNames.add(el.name.text);
+      } else if (nb && ts.isNamespaceImport(nb)) {
+        importNames.add(nb.name.text);
+      }
+    }
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) topDeclNames.add(stmt.name.text);
+    if (ts.isClassDeclaration(stmt) && stmt.name) topDeclNames.add(stmt.name.text);
+    if (ts.isVariableStatement(stmt)) {
+      for (const d of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(d.name)) topDeclNames.add(d.name.text);
+      }
+    }
+  }
+
+  const typeStmts: { stmt: ts.Statement; name: string; isExported: boolean; text: string }[] = [];
+  const constStmts: { stmt: ts.Statement; names: string[]; isExported: boolean; text: string }[] =
+    [];
+  const utilStmts: { stmt: ts.Statement; name: string; isExported: boolean; text: string }[] = [];
+
+  for (const stmt of sf.statements) {
+    if (ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) {
+      const text = source.slice(stmt.getStart(sf), stmt.getEnd());
+      const refs = collectReferencedIdentifiers(stmt);
+      const usesImportsOrRuntime = [...refs].some((r) => importNames.has(r) || topDeclNames.has(r));
+      if (!usesImportsOrRuntime && nonJsxExt === ".ts") {
+        const isExported = Boolean(
+          ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword),
+        );
+        typeStmts.push({ stmt, name: stmt.name.text, isExported, text });
+      }
+      continue;
+    }
+
+    const helperInfo = getModuleHelperDeclNames(stmt);
+    if (!helperInfo) continue;
+    const text = source.slice(stmt.getStart(sf), stmt.getEnd());
+    if (CLIENT_SIGNALS.test(text) || /<[A-Za-z]/.test(text) || /\bthis\b/.test(text)) continue;
+    const refs = collectReferencedIdentifiers(stmt);
+    const usesLocalOrImport = [...refs].some(
+      (r) => !helperInfo.names.includes(r) && (importNames.has(r) || topDeclNames.has(r)),
+    );
+    if (usesLocalOrImport) continue;
+
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+      utilStmts.push({ stmt, name: stmt.name.text, isExported: helperInfo.isExported, text });
+    } else if (
+      ts.isVariableStatement(stmt) &&
+      helperInfo.names.every((n) => /^[A-Z0-9_]+$/.test(n))
+    ) {
+      constStmts.push({ stmt, names: helperInfo.names, isExported: helperInfo.isExported, text });
+    }
+  }
+
+  if (typeStmts.length === 0 && constStmts.length === 0 && utilStmts.length === 0) {
+    return { changed: false, writtenFiles: [] };
+  }
+
+  const removeSet = new Set<ts.Statement>([
+    ...typeStmts.map((t) => t.stmt),
+    ...constStmts.map((c) => c.stmt),
+    ...utilStmts.map((u) => u.stmt),
+  ]);
+
+  const writtenFiles: string[] = [];
+  const importBlocks: string[] = [];
+  const baseFileName = basename(baseNoExt);
+
+  if (typeStmts.length > 0) {
+    const typesRel = `${baseNoExt}.types.ts`;
+    const typesContent = `${typeStmts.map((t) => ensureExportKeyword(t.text)).join("\n\n")}\n`;
+    if (hasZeroParseDiagnostics(typesRel, typesContent)) {
+      await writeFile(resolve(projectRoot, typesRel), typesContent, "utf8");
+      writtenFiles.push(typesRel);
+      const names = typeStmts.map((t) => t.name);
+      importBlocks.push(`import type { ${names.join(", ")} } from "./${baseFileName}.types";`);
+      const exported = typeStmts.filter((t) => t.isExported).map((t) => t.name);
+      if (exported.length > 0) {
+        importBlocks.push(`export type { ${exported.join(", ")} } from "./${baseFileName}.types";`);
+      }
+    }
+  }
+
+  if (constStmts.length > 0) {
+    const constRel = `${baseNoExt}.constants${nonJsxExt}`;
+    const constContent = `${constStmts.map((c) => ensureExportKeyword(c.text)).join("\n\n")}\n`;
+    if (hasZeroParseDiagnostics(constRel, constContent)) {
+      await writeFile(resolve(projectRoot, constRel), constContent, "utf8");
+      writtenFiles.push(constRel);
+      const names = constStmts.flatMap((c) => c.names);
+      importBlocks.push(`import { ${names.join(", ")} } from "./${baseFileName}.constants";`);
+      const exported = constStmts.filter((c) => c.isExported).flatMap((c) => c.names);
+      if (exported.length > 0) {
+        importBlocks.push(`export { ${exported.join(", ")} } from "./${baseFileName}.constants";`);
+      }
+    }
+  }
+
+  if (utilStmts.length > 0) {
+    const utilRel = `${baseNoExt}.utils${nonJsxExt}`;
+    const utilContent = `${utilStmts.map((u) => ensureExportKeyword(u.text)).join("\n\n")}\n`;
+    if (hasZeroParseDiagnostics(utilRel, utilContent)) {
+      await writeFile(resolve(projectRoot, utilRel), utilContent, "utf8");
+      writtenFiles.push(utilRel);
+      const names = utilStmts.map((u) => u.name);
+      importBlocks.push(`import { ${names.join(", ")} } from "./${baseFileName}.utils";`);
+      const exported = utilStmts.filter((u) => u.isExported).map((u) => u.name);
+      if (exported.length > 0) {
+        importBlocks.push(`export { ${exported.join(", ")} } from "./${baseFileName}.utils";`);
+      }
+    }
+  }
+
+  if (writtenFiles.length === 0) {
+    return { changed: false, writtenFiles: [] };
+  }
+
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (const stmt of sf.statements) {
+    if (removeSet.has(stmt)) {
+      chunks.push(source.slice(cursor, stmt.getFullStart()));
+      cursor = stmt.getEnd();
+    }
+  }
+  chunks.push(source.slice(cursor));
+  let parentOut = chunks
+    .join("")
+    .replace(/\n{3,}/g, "\n\n")
+    .trimStart();
+
+  const linkText = `${importBlocks.join("\n")}\n`;
+  const parentSf = ts.createSourceFile(
+    normalizedRel,
+    parentOut,
+    ts.ScriptTarget.Latest,
+    true,
+    getScriptKind(normalizedRel),
+  );
+  const lastImport = [...parentSf.statements].filter((s) => ts.isImportDeclaration(s)).pop();
+  if (lastImport) {
+    const pos = lastImport.getEnd();
+    parentOut = `${parentOut.slice(0, pos)}\n${linkText}${parentOut.slice(pos)}`;
+  } else {
+    parentOut = `${linkText}\n${parentOut}`;
+  }
+
+  if (!hasZeroParseDiagnostics(normalizedRel, parentOut)) {
+    return { changed: false, writtenFiles: [] };
+  }
+
+  await writeFile(absFile, parentOut, "utf8");
+  writtenFiles.push(normalizedRel);
+  return { changed: true, writtenFiles };
+}
+
 export async function refactorTargetsWithLlm(options: {
   projectRoot: string;
   step: UpgradeStep;
@@ -465,9 +657,8 @@ export async function refactorTargetsWithLlm(options: {
 }): Promise<string[]> {
   const { projectRoot, step, targets, llm, logger } = options;
   const changedFiles: string[] = [];
-  const maxTargets = targets.slice(0, 5);
 
-  for (const target of maxTargets) {
+  for (const target of targets) {
     if (!isSafeRelativePath(projectRoot, target.file)) continue;
     const absPath = resolve(projectRoot, target.file);
     if (!(await exists(absPath))) continue;
@@ -499,7 +690,7 @@ export async function refactorTargetsWithLlm(options: {
       const response = await llm.propose({
         system,
         messages: [{ role: "user", content: userPrompt }],
-        maxOutputTokens: 4096,
+        maxOutputTokens: 16384,
       });
       const jsonText = extractJsonFromText(response.text);
       const parsed = LlmRefactorOutputSchema.safeParse(JSON.parse(jsonText));
@@ -548,6 +739,12 @@ export async function applyRefactorTargets(options: {
       if (splitRes.changed) {
         changedFiles.push(...splitRes.writtenFiles);
         handledFiles.add(target.file);
+      } else if (target.kind === "split-long-component") {
+        const monoRes = await splitMonolithicFile(projectRoot, target.file);
+        if (monoRes.changed) {
+          changedFiles.push(...monoRes.writtenFiles);
+          handledFiles.add(target.file);
+        }
       }
     }
   }

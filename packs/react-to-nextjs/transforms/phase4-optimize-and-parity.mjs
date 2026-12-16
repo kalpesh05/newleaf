@@ -416,3 +416,51 @@ await writeFile(
   `${mdLines.join("\n")}\n`,
   "utf8",
 );
+
+// Auto-configure images.remotePatterns and compiler.styledComponents in next.config.mjs when detected
+const nextConfigMjsPath = join(projectRoot, "next.config.mjs");
+if (await exists(nextConfigMjsPath)) {
+  let nextConfigSrc = await readFile(nextConfigMjsPath, "utf8");
+  let configChanged = false;
+
+  const remoteHosts = new Set();
+  for (const file of files) {
+    const src = await readFile(file, "utf8").catch(() => "");
+    for (const m of src.matchAll(
+      /<img\b[^>]*\bsrc=["'](https:\/\/([a-zA-Z0-9.-]+)\/[^"']+)["']/gi,
+    )) {
+      if (m[2]) remoteHosts.add(m[2]);
+    }
+  }
+  if (remoteHosts.size > 0 && !nextConfigSrc.includes("remotePatterns")) {
+    const patterns = [...remoteHosts]
+      .sort()
+      .map((host) => `{ protocol: "https", hostname: ${JSON.stringify(host)} }`)
+      .join(", ");
+    nextConfigSrc = nextConfigSrc.replace(
+      /images:\s*\{\s*unoptimized:\s*true\s*\}/,
+      `images: { unoptimized: true, remotePatterns: [${patterns}] }`,
+    );
+    configChanged = true;
+  }
+
+  let hasStyledComponents = false;
+  try {
+    const pkg = JSON.parse(await readFile(join(projectRoot, "package.json"), "utf8"));
+    const allDeps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+    hasStyledComponents = Boolean(allDeps["styled-components"]);
+  } catch {
+    // ignore
+  }
+  if (hasStyledComponents && !nextConfigSrc.includes("styledComponents")) {
+    nextConfigSrc = nextConfigSrc.replace(
+      /const nextConfig = \{/,
+      "const nextConfig = {\n  compiler: { styledComponents: true },",
+    );
+    configChanged = true;
+  }
+
+  if (configChanged) {
+    await writeFile(nextConfigMjsPath, nextConfigSrc, "utf8");
+  }
+}

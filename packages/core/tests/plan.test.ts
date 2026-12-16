@@ -9,6 +9,7 @@ import {
   loadPacksFromDirs,
   renderPlanHtml,
   renderPlanMarkdown,
+  renderPlanTerminal,
   runCommand,
   runPlan,
   selectSafeTarget,
@@ -1733,7 +1734,9 @@ describe("planner", () => {
       expect(aboutPage).toContain('"canonical": "https://example.com/about"');
 
       const editorPage = await readFile(join(dir, "app", "editor", "page.jsx"), "utf8");
-      expect(editorPage).toContain("ssr: false");
+      const editorClient = await readFile(join(dir, "app", "editor", "_client.jsx"), "utf8");
+      expect(editorPage).toContain("ClientWrapper");
+      expect(editorClient).toContain("ssr: false");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -1791,6 +1794,412 @@ describe("planner", () => {
       await expect(access(join(dir, "src", "store.ts"))).resolves.toBeUndefined();
       await expect(access(join(dir, "src", "pages", "Home.tsx"))).resolves.toBeUndefined();
       await expect(access(join(dir, "app", "home", "page.tsx"))).resolves.toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Milestone 1: scans TS readiness, breakage hotspots, route groups, and monolithic split plans into plan & reports", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-m1-scanner-"));
+    try {
+      await mkdir(join(dir, "src", "components"), { recursive: true });
+      await mkdir(join(dir, "src", "pages"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "legacy-spa",
+            version: "1.0.0",
+            dependencies: {
+              react: "^18.2.0",
+              "react-dom": "^18.2.0",
+              "react-router-dom": "^6.0.0",
+              "react-redux": "^8.0.0",
+              lodash: "^4.17.21",
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify(
+          {
+            name: "legacy-spa",
+            version: "1.0.0",
+            lockfileVersion: 3,
+            packages: {
+              "": {
+                name: "legacy-spa",
+                version: "1.0.0",
+                dependencies: {
+                  react: "^18.2.0",
+                  "react-dom": "^18.2.0",
+                  "react-router-dom": "^6.0.0",
+                  "react-redux": "^8.0.0",
+                  lodash: "^4.17.21",
+                },
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(join(dir, ".env"), "REACT_APP_API_URL=https://api.example.com\n");
+      await writeFile(
+        join(dir, "src", "App.jsx"),
+        [
+          'import { Routes, Route } from "react-router-dom";',
+          "export default function App() {",
+          "  return (",
+          "    <Routes>",
+          '      <Route path="/" element={<div />} />',
+          '      <Route path="/login" element={<div />} />',
+          '      <Route path="/dashboard" element={<div />} />',
+          "    </Routes>",
+          "  );",
+          "}",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "components", "LegacyCard.jsx"),
+        [
+          'const React = require("react");',
+          'const PropTypes = require("prop-types");',
+          'import { NavLink, useSearchParams } from "react-router-dom";',
+          'import { connect } from "react-redux";',
+          "function LegacyCard(props) {",
+          "  const [user, setUser] = React.useState(null);",
+          "  const [items, setItems] = React.useState([]);",
+          "  const [params] = useSearchParams();",
+          '  if (typeof window !== "undefined") window.Gleap?.open();',
+          '  return <NavLink to="/home" activeClassName="active"><button onClick={(e) => setUser(e)} /></NavLink>;',
+          "}",
+          "LegacyCard.propTypes = { title: PropTypes.string.isRequired };",
+          "module.exports = connect()(LegacyCard);",
+        ].join("\n"),
+      );
+      const padding = Array.from({ length: 300 }, (_, i) => `  // line ${String(i)}`).join("\n");
+      await writeFile(
+        join(dir, "src", "pages", "BigDashboard.js"),
+        [
+          'import React from "react";',
+          "export default class BigDashboard extends React.Component {",
+          "  _renderHeader() { return <header />; }",
+          "  _renderSidebar() { return <aside />; }",
+          padding,
+          "  render() { return <div>{this._renderHeader()}{this._renderSidebar()}</div>; }",
+          "}",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "components", "RichEditor.jsx"),
+        [
+          'import ReactQuill from "react-quill";',
+          "const ctx = require.context('./icons', false, /\\.svg$/);",
+          "export default function RichEditor() { return <ReactQuill />; }",
+        ].join("\n"),
+      );
+
+      const arch = await analyzeProjectArchitecture(dir);
+      expect(arch.tsReadiness?.fileCounts.jsx).toBe(3);
+      expect(arch.tsReadiness?.fileCounts.js).toBe(1);
+      expect(arch.tsReadiness?.cjsFiles).toContain("src/components/LegacyCard.jsx");
+      expect(arch.tsReadiness?.propTypesFiles).toContain("src/components/LegacyCard.jsx");
+      expect(arch.tsReadiness?.classComponentFiles).toContain("src/pages/BigDashboard.js");
+      expect(arch.tsReadiness?.untypedHookHotspots[0]?.signals).toEqual(
+        expect.arrayContaining(["useState(null)", "useState([])", "untyped-event-handler"]),
+      );
+      expect(arch.tsReadiness?.missingTypesPackages).toEqual(
+        expect.arrayContaining(["@types/lodash", "@types/react", "@types/react-redux"]),
+      );
+      expect(arch.tsReadiness?.windowGlobals).toContain("Gleap");
+
+      expect(arch.migrationBreakages?.routeGroups).toEqual([
+        { group: "(marketing)", routes: ["/"] },
+        { group: "(auth)", routes: ["/login"] },
+        { group: "(app)", routes: ["/dashboard"] },
+      ]);
+      expect(arch.migrationBreakages?.monolithicSplits[0]?.file).toBe("src/pages/BigDashboard.js");
+      expect(arch.migrationBreakages?.monolithicSplits[0]?.kind).toBe("class");
+      expect(arch.migrationBreakages?.monolithicSplits[0]?.suggestedOutputs).toEqual(
+        expect.arrayContaining([
+          "src/pages/BigDashboard.types.ts",
+          "src/pages/BigDashboard.constants.ts",
+          "src/pages/BigDashboard.utils.ts",
+          "src/pages/Header.tsx",
+          "src/pages/Sidebar.tsx",
+        ]),
+      );
+      expect(arch.migrationBreakages?.suspenseRouterFiles).toContain(
+        "src/components/LegacyCard.jsx",
+      );
+      expect(arch.migrationBreakages?.navLinkActiveFiles).toContain(
+        "src/components/LegacyCard.jsx",
+      );
+      expect(arch.migrationBreakages?.connectHocFiles).toContain("src/components/LegacyCard.jsx");
+      expect(arch.migrationBreakages?.envKeyRenameNeeded).toEqual(["REACT_APP_API_URL"]);
+      expect(arch.migrationBreakages?.browserOnlyDynamicFiles).toContain(
+        "src/components/RichEditor.jsx",
+      );
+      expect(arch.migrationBreakages?.legacyBundlerPatterns).toEqual(
+        expect.arrayContaining([
+          { file: "src/components/RichEditor.jsx", pattern: "require.context()" },
+        ]),
+      );
+
+      const plan = await runPlan({
+        projectRoot: dir,
+        targets: ["react-to-nextjs"],
+        packDirs: [PACKS_DIR],
+        scanOptions: { offline: true, ...OFFLINE_MOCKS },
+        writePlan: false,
+        now: FIXED_NOW,
+      });
+      expect(() => UpgradePlanSchema.parse(plan)).not.toThrow();
+
+      const term = renderPlanTerminal(plan);
+      expect(term).toContain("TypeScript Readiness Inventory:");
+      expect(term).toContain("Next.js Architecture & Breakage Map:");
+      expect(term).toContain("REACT_APP_API_URL");
+
+      const md = renderPlanMarkdown(plan);
+      expect(md).toContain("## TypeScript Readiness Inventory");
+      expect(md).toContain("## Next.js Architecture & Breakage Map");
+
+      const html = renderPlanHtml(plan);
+      expect(html).toContain("TypeScript Readiness Inventory");
+      expect(html).toContain("Next.js Architecture &amp; Breakage Map");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Milestone 2: --ts generates @types/*, modules.d.ts, global.d.ts, CJS->ESM, PropTypes->interface, hook generics, and Next 15 PageProps", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-m2-ts-"));
+    const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    const phase3 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs");
+    try {
+      await mkdir(join(dir, "src", "pages"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "m2-ts-app",
+            version: "1.0.0",
+            dependencies: {
+              react: "^19.0.0",
+              "react-dom": "^19.0.0",
+              "react-router-dom": "^6.20.0",
+              lodash: "^4.17.21",
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(
+        join(dir, "src", "pages", "ItemDetail.jsx"),
+        [
+          'const React = require("react");',
+          'const PropTypes = require("prop-types");',
+          "function ItemDetail({ title, tags, status }) {",
+          "  const [selected, setSelected] = React.useState(null);",
+          "  const [list, setList] = React.useState([]);",
+          "  const boxRef = React.useRef(null);",
+          '  if (typeof window !== "undefined") window.Gleap?.open();',
+          "  return <div ref={boxRef}>{title} ({status}) {tags.length}</div>;",
+          "}",
+          "ItemDetail.defaultProps = { status: 'draft' };",
+          "ItemDetail.propTypes = {",
+          "  title: PropTypes.string.isRequired,",
+          "  tags: PropTypes.arrayOf(PropTypes.string).isRequired,",
+          "  status: PropTypes.oneOf(['draft', 'live']),",
+          "};",
+          "module.exports = ItemDetail;",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "App.jsx"),
+        [
+          'import { Routes, Route } from "react-router-dom";',
+          'import ItemDetail from "./pages/ItemDetail";',
+          'export default function App() { return <Routes><Route path="/items/:slug" element={<ItemDetail />} /></Routes>; }',
+        ].join("\n"),
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase1, dir], { cwd: dir, env })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase3, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as {
+        devDependencies: Record<string, string>;
+      };
+      expect(pkg.devDependencies["@types/react"]).toBe("^19.0.0");
+      expect(pkg.devDependencies["@types/lodash"]).toBeDefined();
+
+      await expect(access(join(dir, "next-env.d.ts"))).resolves.toBeUndefined();
+      await expect(access(join(dir, "src", "types", "modules.d.ts"))).resolves.toBeUndefined();
+      const globalDts = await readFile(join(dir, "src", "types", "global.d.ts"), "utf8");
+      expect(globalDts).toContain("Gleap?: unknown;");
+
+      const itemTsx = await readFile(join(dir, "src", "pages", "ItemDetail.tsx"), "utf8");
+      expect(itemTsx).toContain('import React from "react";');
+      expect(itemTsx).toContain("export interface ItemDetailProps");
+      expect(itemTsx).toContain("title: string;");
+      expect(itemTsx).toContain("tags: string[];");
+      expect(itemTsx).toContain("status?: 'draft' | 'live';");
+      expect(itemTsx).toContain("useState<unknown | null>(null)");
+      expect(itemTsx).toContain("useState<unknown[]>([])");
+      expect(itemTsx).toContain("useRef<HTMLElement | null>(null)");
+      expect(itemTsx).toContain("export default ItemDetail;");
+
+      const pageTsx = await readFile(join(dir, "app", "items", "[slug]", "page.tsx"), "utf8");
+      expect(pageTsx).toContain("interface PageProps");
+      expect(pageTsx).toContain("params: Promise<{");
+      expect(pageTsx).toContain("slug: string;");
+      expect(pageTsx).toContain("export default async function Page(_props: PageProps)");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Milestone 3: renames .env.local keys, scaffolds app boundaries, strips NavLink active props, wraps Suspense, and isolates ssr:false", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-m3-next-"));
+    const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    const phase3 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs");
+    try {
+      await mkdir(join(dir, "src", "pages"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "m3-next-app",
+            version: "1.0.0",
+            dependencies: {
+              react: "^18.2.0",
+              "react-dom": "^18.2.0",
+              "react-router-dom": "^6.20.0",
+              "react-quill": "^2.0.0",
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(join(dir, ".env"), "REACT_APP_API=https://api.example.com\nVITE_MODE=prod\n");
+      await writeFile(
+        join(dir, "src", "pages", "SearchPage.jsx"),
+        [
+          'import { NavLink, useSearchParams } from "react-router-dom";',
+          "export default function SearchPage() {",
+          "  const [params] = useSearchParams();",
+          '  return <NavLink to="/home" activeClassName="is-active" exact>{params.get("q")}</NavLink>;',
+          "}",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "pages", "EditorPage.jsx"),
+        [
+          'import ReactQuill from "react-quill";',
+          'import { Helmet } from "react-helmet";',
+          "export default function EditorPage() {",
+          "  return <><Helmet><title>Editor</title></Helmet><ReactQuill /></>;",
+          "}",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "App.jsx"),
+        [
+          'import { Routes, Route } from "react-router-dom";',
+          'import SearchPage from "./pages/SearchPage";',
+          'import EditorPage from "./pages/EditorPage";',
+          "export default function App() {",
+          '  return <Routes><Route path="/search" element={<SearchPage />} /><Route path="/editor" element={<EditorPage />} /></Routes>;',
+          "}",
+        ].join("\n"),
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase1, dir], { cwd: dir, env })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase3, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const envLocal = await readFile(join(dir, ".env.local"), "utf8");
+      expect(envLocal).toContain("NEXT_PUBLIC_API=https://api.example.com");
+      expect(envLocal).toContain("NEXT_PUBLIC_MODE=prod");
+
+      await expect(access(join(dir, "app", "not-found.tsx"))).resolves.toBeUndefined();
+      await expect(access(join(dir, "app", "error.tsx"))).resolves.toBeUndefined();
+
+      const searchComp = await readFile(join(dir, "src", "pages", "SearchPage.tsx"), "utf8");
+      expect(searchComp).toContain('href="/home"');
+      expect(searchComp).not.toContain("activeClassName");
+
+      const searchPage = await readFile(join(dir, "app", "search", "page.tsx"), "utf8");
+      expect(searchPage).toContain('import { Suspense } from "react";');
+      expect(searchPage).toContain("<Suspense fallback={null}>");
+
+      const editorPage = await readFile(join(dir, "app", "editor", "page.tsx"), "utf8");
+      const editorClient = await readFile(join(dir, "app", "editor", "_client.tsx"), "utf8");
+      expect(editorPage).not.toContain('"use client"');
+      expect(editorPage).toContain("export const metadata: Metadata");
+      expect(editorClient).toContain('"use client";');
+      expect(editorClient).toContain("ssr: false");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Milestone 4: auto-configures images.remotePatterns and compiler.styledComponents in next.config.mjs", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-m4-opt-"));
+    const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+    const phase4 = join(
+      PACKS_DIR,
+      "react-to-nextjs",
+      "transforms",
+      "phase4-optimize-and-parity.mjs",
+    );
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "m4-opt-app",
+            version: "1.0.0",
+            dependencies: {
+              react: "^18.2.0",
+              "react-dom": "^18.2.0",
+              "styled-components": "^6.1.0",
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(
+        join(dir, "src", "Hero.tsx"),
+        [
+          'import styled from "styled-components";',
+          "export default function Hero() {",
+          '  return <img src="https://cdn.example.com/hero.png" alt="Hero" />;',
+          "}",
+        ].join("\n"),
+      );
+
+      expect((await runCommand("node", [phase1, dir], { cwd: dir })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase4, dir], { cwd: dir })).exitCode).toBe(0);
+
+      const nextConfig = await readFile(join(dir, "next.config.mjs"), "utf8");
+      expect(nextConfig).toContain("remotePatterns");
+      expect(nextConfig).toContain("cdn.example.com");
+      expect(nextConfig).toContain("styledComponents: true");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

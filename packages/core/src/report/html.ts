@@ -212,6 +212,47 @@ export function renderPlanHtml(plan: UpgradePlan): string {
     )
     .join("\n");
 
+  const tsSection = plan.tsReadiness
+    ? `<div class="section">
+      <h2>TypeScript Readiness Inventory</h2>
+      <ul>
+        <li>Source files: <code>${String(plan.tsReadiness.fileCounts.js)} .js</code>, <code>${String(plan.tsReadiness.fileCounts.jsx)} .jsx</code>, <code>${String(plan.tsReadiness.fileCounts.ts)} .ts</code>, <code>${String(plan.tsReadiness.fileCounts.tsx)} .tsx</code></li>
+        ${plan.tsReadiness.cjsFiles.length > 0 ? `<li>CommonJS → ESM modules: <strong>${String(plan.tsReadiness.cjsFiles.length)}</strong></li>` : ""}
+        ${plan.tsReadiness.propTypesFiles.length > 0 ? `<li>PropTypes/defaultProps → interface targets: <strong>${String(plan.tsReadiness.propTypesFiles.length)}</strong></li>` : ""}
+        ${plan.tsReadiness.classComponentFiles.length > 0 ? `<li>Class components needing Props/State interfaces: <strong>${String(plan.tsReadiness.classComponentFiles.length)}</strong></li>` : ""}
+        ${plan.tsReadiness.untypedHookHotspots.length > 0 ? `<li>Untyped hook/event hotspots: <strong>${String(plan.tsReadiness.untypedHookHotspots.length)}</strong> file(s)</li>` : ""}
+        ${plan.tsReadiness.missingTypesPackages.length > 0 ? `<li>Missing <code>@types/*</code>: ${plan.tsReadiness.missingTypesPackages.map((p) => `<code>${escapeHtml(p)}</code>`).join(" ")}</li>` : ""}
+        ${plan.tsReadiness.windowGlobals.length > 0 ? `<li>Window/SDK globals (<code>global.d.ts</code>): ${plan.tsReadiness.windowGlobals.map((g) => `<code>${escapeHtml(g)}</code>`).join(" ")}</li>` : ""}
+      </ul>
+    </div>`
+    : "";
+
+  const mb = plan.migrationBreakages;
+  const breakageSection =
+    mb &&
+    (mb.routeGroups.length > 0 ||
+      mb.monolithicSplits.length > 0 ||
+      mb.suspenseRouterFiles.length > 0 ||
+      mb.navLinkActiveFiles.length > 0 ||
+      mb.connectHocFiles.length > 0 ||
+      mb.envKeyRenameNeeded.length > 0 ||
+      mb.browserOnlyDynamicFiles.length > 0 ||
+      mb.legacyBundlerPatterns.length > 0)
+      ? `<div class="section">
+      <h2>Next.js Architecture &amp; Breakage Map</h2>
+      <ul>
+        ${mb.routeGroups.length > 0 ? `<li>Route groups: ${mb.routeGroups.map((g) => `<code>${escapeHtml(g.group)}</code> (${String(g.routes.length)})`).join(", ")}</li>` : ""}
+        ${mb.monolithicSplits.length > 0 ? `<li>Monolithic components (&gt;=300 lines) to split: <strong>${String(mb.monolithicSplits.length)}</strong></li>` : ""}
+        ${mb.suspenseRouterFiles.length > 0 ? `<li><code>useSearchParams</code>/<code>useLocation</code> needing <code>&lt;Suspense&gt;</code>: <strong>${String(mb.suspenseRouterFiles.length)}</strong> file(s)</li>` : ""}
+        ${mb.navLinkActiveFiles.length > 0 ? `<li><code>NavLink</code> active props needing <code>usePathname()</code>: <strong>${String(mb.navLinkActiveFiles.length)}</strong> file(s)</li>` : ""}
+        ${mb.connectHocFiles.length > 0 ? `<li>Redux <code>connect()</code> HOCs needing <code>&quot;use client&quot;</code>: <strong>${String(mb.connectHocFiles.length)}</strong> file(s)</li>` : ""}
+        ${mb.envKeyRenameNeeded.length > 0 ? `<li><code>.env</code> keys needing <code>NEXT_PUBLIC_</code> rename: ${mb.envKeyRenameNeeded.map((k) => `<code>${escapeHtml(k)}</code>`).join(" ")}</li>` : ""}
+        ${mb.browserOnlyDynamicFiles.length > 0 ? `<li>Browser-only libs needing <code>next/dynamic({ ssr: false })</code>: <strong>${String(mb.browserOnlyDynamicFiles.length)}</strong> file(s)</li>` : ""}
+        ${mb.legacyBundlerPatterns.length > 0 ? `<li>Legacy bundler patterns: <strong>${String(mb.legacyBundlerPatterns.length)}</strong></li>` : ""}
+      </ul>
+    </div>`
+      : "";
+
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -232,6 +273,8 @@ export function renderPlanHtml(plan: UpgradePlan): string {
       <h2>Ordered Steps</h2>
       ${stepCards || '<div class="meta">No steps generated.</div>'}
     </div>
+    ${tsSection}
+    ${breakageSection}
   </div>
 </body>
 </html>

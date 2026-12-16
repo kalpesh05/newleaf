@@ -1,5 +1,6 @@
 import { access, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
+import ts from "typescript";
 
 const SKIP_DIRS = new Set([
   "node_modules",
@@ -32,7 +33,7 @@ async function walk(dir) {
 }
 
 const CLIENT_SIGNALS =
-  /\b(?:useState|useEffect|useLayoutEffect|useRef|useContext|useReducer|useMemo|useCallback|useImperativeHandle|useTransition|useDeferredValue|useId|createContext|createRef|window\.|document\.|localStorage\.|sessionStorage\.|navigator\.)|extends\s+(?:React\.)?(?:Component|PureComponent)\b|\bon(?:Click|Change|Submit|KeyDown|KeyUp|MouseEnter|MouseLeave|Focus|Blur)=\s*\{/;
+  /\b(?:useState|useEffect|useLayoutEffect|useRef|useContext|useReducer|useMemo|useCallback|useImperativeHandle|useTransition|useDeferredValue|useId|useNavigate|useRouter|usePathname|useSearchParams|useSelector|useDispatch|createContext|createRef|connect\(|window\.|document\.|localStorage\.|sessionStorage\.|navigator\.)|extends\s+(?:React\.)?(?:Component|PureComponent)\b|\bon(?:Click|Change|Submit|KeyDown|KeyUp|MouseEnter|MouseLeave|Focus|Blur)=\s*\{/;
 
 function hasFileIgnoreDirective(source) {
   for (const line of source.split(/\r?\n/)) {
@@ -410,6 +411,233 @@ const externalGlobals = [...externalGlobalsSet];
 
 const useTs = process.env.NEWLEAF_TS === "1";
 
+const PROP_TYPE_MAP = new Map([
+  ["string", "string"],
+  ["number", "number"],
+  ["bool", "boolean"],
+  ["func", "(...args: unknown[]) => unknown"],
+  ["array", "unknown[]"],
+  ["object", "Record<string, unknown>"],
+  ["node", "React.ReactNode"],
+  ["element", "React.ReactElement"],
+  ["any", "unknown"],
+]);
+
+function propTypeExprToTs(expr, sf) {
+  let required = false;
+  let target = expr;
+  if (ts.isPropertyAccessExpression(target) && target.name.text === "isRequired") {
+    required = true;
+    target = target.expression;
+  }
+  let tsType = "unknown";
+  if (
+    ts.isPropertyAccessExpression(target) &&
+    ts.isIdentifier(target.expression) &&
+    target.expression.text === "PropTypes"
+  ) {
+    tsType = PROP_TYPE_MAP.get(target.name.text) ?? "unknown";
+  } else if (ts.isCallExpression(target)) {
+    const callee = target.expression.getText(sf);
+    const arg0 = target.arguments[0];
+    if (callee.endsWith(".arrayOf") && arg0) {
+      const inner = propTypeExprToTs(arg0, sf).tsType;
+      tsType = inner.includes("|") || inner.includes("=>") ? `Array<${inner}>` : `${inner}[]`;
+    } else if ((callee.endsWith(".shape") || callee.endsWith(".exact")) && arg0 && ts.isObjectLiteralExpression(arg0)) {
+      const fields = [];
+      for (const p of arg0.properties) {
+        if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name)) {
+          const inner = propTypeExprToTs(p.initializer, sf);
+          fields.push(`${p.name.text}${inner.required ? "" : "?"}: ${inner.tsType}`);
+        }
+      }
+      tsType = fields.length > 0 ? `{ ${fields.join("; ")} }` : "Record<string, unknown>";
+    } else if (callee.endsWith(".oneOf") && arg0 && ts.isArrayLiteralExpression(arg0)) {
+      const lits = arg0.elements
+        .map((el) => (ts.isStringLiteral(el) || ts.isNumericLiteral(el) ? el.getText(sf) : null))
+        .filter(Boolean);
+      tsType = lits.length > 0 ? lits.join(" | ") : "unknown";
+    } else if (callee.endsWith(".oneOfType") && arg0 && ts.isArrayLiteralExpression(arg0)) {
+      const union = arg0.elements.map((el) => propTypeExprToTs(el, sf).tsType);
+      tsType = union.length > 0 ? [...new Set(union)].join(" | ") : "unknown";
+    } else if (callee.endsWith(".objectOf") && arg0) {
+      tsType = `Record<string, ${propTypeExprToTs(arg0, sf).tsType}>`;
+    }
+  }
+  return { tsType, required };
+}
+
+function enhanceTypeScriptSource(source, relPath) {
+  let out = source;
+
+  // 1. Safe top-level CJS require -> ESM import, module.exports = X -> export default X
+  out = out.replace(
+    /^(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\(\s*(["'][^"']+["'])\s*\)\s*;?$/gm,
+    "import $1 from $2;",
+  );
+  out = out.replace(
+    /^(?:const|let|var)\s*\{([^}]+)\}\s*=\s*require\(\s*(["'][^"']+["'])\s*\)\s*;?$/gm,
+    "import {$1} from $2;",
+  );
+  out = out.replace(/^module\.exports\s*=\s*([A-Za-z_$][\w$]*)\s*;?$/gm, "export default $1;");
+
+  // 2. Annotate untyped useState(null), useState([]), useRef(null)
+  out = out.replace(/\buseState\(\s*null\s*\)/g, "useState<unknown | null>(null)");
+  out = out.replace(/\buseState\(\s*\[\s*\]\s*\)/g, "useState<unknown[]>([])");
+  out = out.replace(/\buseRef\(\s*null\s*\)/g, "useRef<HTMLElement | null>(null)");
+
+  // 3. AST PropTypes -> interface, class Props/State generics, and JSDoc headers on exported symbols
+  const hasJsx = /<[A-Za-z][A-Za-z0-9.]*[\s/>]|<\/[A-Za-z][A-Za-z0-9.]*>/.test(out);
+  const sf = ts.createSourceFile(
+    relPath,
+    out,
+    ts.ScriptTarget.Latest,
+    true,
+    hasJsx ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+  const edits = [];
+  const propInterfaces = new Map();
+  const defaultPropKeys = new Map();
+
+  for (const stmt of sf.statements) {
+    if (
+      ts.isImportDeclaration(stmt) &&
+      ts.isStringLiteral(stmt.moduleSpecifier) &&
+      stmt.moduleSpecifier.text === "prop-types"
+    ) {
+      let end = stmt.getEnd();
+      if (out[end] === "\r" && out[end + 1] === "\n") end += 2;
+      else if (out[end] === "\n") end += 1;
+      edits.push({ start: stmt.getStart(sf), end, replacement: "" });
+      continue;
+    }
+
+    if (
+      ts.isExpressionStatement(stmt) &&
+      ts.isBinaryExpression(stmt.expression) &&
+      stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isPropertyAccessExpression(stmt.expression.left) &&
+      stmt.expression.left.name.text === "defaultProps" &&
+      ts.isIdentifier(stmt.expression.left.expression) &&
+      ts.isObjectLiteralExpression(stmt.expression.right)
+    ) {
+      const compName = stmt.expression.left.expression.text;
+      const keys = new Set();
+      for (const p of stmt.expression.right.properties) {
+        if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name)) keys.add(p.name.text);
+      }
+      defaultPropKeys.set(compName, keys);
+    }
+
+    if (
+      ts.isExpressionStatement(stmt) &&
+      ts.isBinaryExpression(stmt.expression) &&
+      stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isPropertyAccessExpression(stmt.expression.left) &&
+      stmt.expression.left.name.text === "propTypes" &&
+      ts.isIdentifier(stmt.expression.left.expression) &&
+      ts.isObjectLiteralExpression(stmt.expression.right)
+    ) {
+      const compName = stmt.expression.left.expression.text;
+      const ifaceName = `${compName}Props`;
+      const defaults = defaultPropKeys.get(compName);
+      const fields = [];
+      for (const p of stmt.expression.right.properties) {
+        if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name)) {
+          const { tsType, required } = propTypeExprToTs(p.initializer, sf);
+          const isOpt = !required || Boolean(defaults?.has(p.name.text));
+          fields.push(`  ${p.name.text}${isOpt ? "?" : ""}: ${tsType};`);
+        }
+      }
+      if (fields.length > 0) {
+        propInterfaces.set(compName, {
+          ifaceName,
+          ifaceText: `/** Props for ${compName}. */\nexport interface ${ifaceName} {\n${fields.join("\n")}\n}\n`,
+        });
+        let end = stmt.getEnd();
+        if (out[end] === "\r" && out[end + 1] === "\n") end += 2;
+        else if (out[end] === "\n") end += 1;
+        edits.push({ start: stmt.getStart(sf), end, replacement: "" });
+      }
+    }
+  }
+
+  for (const stmt of sf.statements) {
+    const isExported = Boolean(
+      ts.canHaveModifiers(stmt) &&
+        ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword),
+    );
+    const hasDoc = Boolean(ts.getLeadingCommentRanges(out, stmt.getFullStart())?.length);
+
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+      const info = propInterfaces.get(stmt.name.text);
+      if (info) {
+        const firstParam = stmt.parameters[0];
+        if (firstParam && !firstParam.type) {
+          edits.push({
+            start: firstParam.getEnd(),
+            end: firstParam.getEnd(),
+            replacement: `: ${info.ifaceName}`,
+          });
+        }
+        const start = stmt.getStart(sf);
+        edits.push({ start, end: start, replacement: `${info.ifaceText}\n` });
+      } else if (isExported && !hasDoc && /^[A-Z]|^use[A-Z]/.test(stmt.name.text)) {
+        const start = stmt.getStart(sf);
+        edits.push({ start, end: start, replacement: `/** ${stmt.name.text}. */\n` });
+      }
+    } else if (ts.isClassDeclaration(stmt) && stmt.name) {
+      const info = propInterfaces.get(stmt.name.text);
+      const heritage = stmt.heritageClauses?.[0]?.types?.[0];
+      if (heritage && !heritage.typeArguments && /Component|PureComponent/.test(heritage.getText(sf))) {
+        const propsType = info ? info.ifaceName : "Record<string, unknown>";
+        edits.push({
+          start: heritage.getEnd(),
+          end: heritage.getEnd(),
+          replacement: `<${propsType}, Record<string, unknown>>`,
+        });
+      }
+      if (info) {
+        const start = stmt.getStart(sf);
+        edits.push({ start, end: start, replacement: `${info.ifaceText}\n` });
+      } else if (isExported && !hasDoc) {
+        const start = stmt.getStart(sf);
+        edits.push({ start, end: start, replacement: `/** ${stmt.name.text} component. */\n` });
+      }
+    } else if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(decl.name)) continue;
+        const info = propInterfaces.get(decl.name.text);
+        if (!info) continue;
+        let fn = decl.initializer;
+        if (fn && ts.isCallExpression(fn) && fn.arguments[0]) fn = fn.arguments[0];
+        if (fn && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) {
+          const firstParam = fn.parameters[0];
+          if (firstParam && !firstParam.type) {
+            edits.push({
+              start: firstParam.getEnd(),
+              end: firstParam.getEnd(),
+              replacement: `: ${info.ifaceName}`,
+            });
+          }
+          const start = stmt.getStart(sf);
+          edits.push({ start, end: start, replacement: `${info.ifaceText}\n` });
+        }
+      }
+    }
+  }
+
+  if (edits.length > 0) {
+    edits.sort((a, b) => b.start - a.start);
+    for (const edit of edits) {
+      out = `${out.slice(0, edit.start)}${edit.replacement}${out.slice(edit.end)}`;
+    }
+    out = out.replace(/^\n+/, "").replace(/\n{3,}/g, "\n\n");
+  }
+
+  return out;
+}
+
 async function fileExists(p) {
   try {
     await access(p);
@@ -423,7 +651,14 @@ for (let idx = 0; idx < files.length; idx++) {
   const file = files[idx];
   const original = fileContents[idx];
   const relPath = relative(projectRoot, file).replace(/\\/g, "/");
-  const next = transformClientAndEnv(original, relPath, externalGlobals);
+  let next = transformClientAndEnv(original, relPath, externalGlobals);
+  if (
+    useTs &&
+    !hasFileIgnoreDirective(original) &&
+    !/(?:^|\/)(?:[^/]+\.config\.|next\.config\.|middleware\.js$|server\.js$)/.test(relPath)
+  ) {
+    next = enhanceTypeScriptSource(next, relPath);
+  }
   if (next !== original) {
     await writeFile(file, next, "utf8");
   }

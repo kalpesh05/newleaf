@@ -202,6 +202,108 @@ export function renderPlanMarkdown(plan: UpgradePlan): string {
     lines.push("");
   }
 
+  if (plan.tsReadiness) {
+    const ts = plan.tsReadiness;
+    const fc = ts.fileCounts;
+    lines.push("## TypeScript Readiness Inventory");
+    lines.push("");
+    lines.push(
+      `- **Source files:** ${String(fc.js)} \`.js\`, ${String(fc.jsx)} \`.jsx\`, ${String(fc.ts)} \`.ts\`, ${String(fc.tsx)} \`.tsx\`, ${String(fc.cjs)} \`.cjs\`, ${String(fc.mjs)} \`.mjs\``,
+    );
+    if (ts.cjsFiles.length > 0) {
+      lines.push(`- **CommonJS → ESM modules:** ${String(ts.cjsFiles.length)}`);
+    }
+    if (ts.propTypesFiles.length > 0) {
+      lines.push(
+        `- **PropTypes/defaultProps → \`interface\` targets:** ${String(ts.propTypesFiles.length)}`,
+      );
+    }
+    if (ts.classComponentFiles.length > 0) {
+      lines.push(
+        `- **Class components needing \`Props\`/\`State\` interfaces:** ${String(ts.classComponentFiles.length)}`,
+      );
+    }
+    if (ts.untypedHookHotspots.length > 0) {
+      lines.push(
+        `- **Untyped hook/event hotspots:** ${String(ts.untypedHookHotspots.length)} file(s)`,
+      );
+    }
+    if (ts.missingTypesPackages.length > 0) {
+      lines.push(
+        `- **Missing \`@types/*\` packages:** ${ts.missingTypesPackages.map((p) => `\`${p}\``).join(", ")}`,
+      );
+    }
+    if (ts.windowGlobals.length > 0) {
+      lines.push(
+        `- **Window/SDK globals (\`global.d.ts\`):** ${ts.windowGlobals.map((g) => `\`${g}\``).join(", ")}`,
+      );
+    }
+    lines.push("");
+  }
+
+  if (plan.migrationBreakages) {
+    const mb = plan.migrationBreakages;
+    const hasBreakages =
+      mb.routeGroups.length > 0 ||
+      mb.monolithicSplits.length > 0 ||
+      mb.suspenseRouterFiles.length > 0 ||
+      mb.navLinkActiveFiles.length > 0 ||
+      mb.connectHocFiles.length > 0 ||
+      mb.envKeyRenameNeeded.length > 0 ||
+      mb.browserOnlyDynamicFiles.length > 0 ||
+      mb.legacyBundlerPatterns.length > 0;
+    if (hasBreakages) {
+      lines.push("## Next.js Architecture & Breakage Map");
+      lines.push("");
+      if (mb.routeGroups.length > 0) {
+        lines.push(
+          `- **Route groups:** ${mb.routeGroups.map((g) => `\`${g.group}\` (${String(g.routes.length)})`).join(", ")}`,
+        );
+      }
+      if (mb.monolithicSplits.length > 0) {
+        lines.push(
+          `- **Monolithic components (>=300 lines) to split:** ${String(mb.monolithicSplits.length)}`,
+        );
+        for (const split of mb.monolithicSplits.slice(0, 15)) {
+          lines.push(
+            `  - \`${split.file}\` (${String(split.lineCount)} lines, ${split.kind}) → ${split.suggestedOutputs.map((o) => `\`${o}\``).join(", ")}`,
+          );
+        }
+      }
+      if (mb.suspenseRouterFiles.length > 0) {
+        lines.push(
+          `- **\`useSearchParams\`/\`useLocation\` needing \`<Suspense>\`:** ${String(mb.suspenseRouterFiles.length)} file(s)`,
+        );
+      }
+      if (mb.navLinkActiveFiles.length > 0) {
+        lines.push(
+          `- **\`NavLink\` active props needing \`usePathname()\`:** ${String(mb.navLinkActiveFiles.length)} file(s)`,
+        );
+      }
+      if (mb.connectHocFiles.length > 0) {
+        lines.push(
+          `- **Redux \`connect()\` HOCs needing \`"use client"\`:** ${String(mb.connectHocFiles.length)} file(s)`,
+        );
+      }
+      if (mb.envKeyRenameNeeded.length > 0) {
+        lines.push(
+          `- **\`.env\` keys needing \`NEXT_PUBLIC_\` rename:** ${mb.envKeyRenameNeeded.map((k) => `\`${k}\``).join(", ")}`,
+        );
+      }
+      if (mb.browserOnlyDynamicFiles.length > 0) {
+        lines.push(
+          `- **Browser-only libs needing \`next/dynamic({ ssr: false })\`:** ${String(mb.browserOnlyDynamicFiles.length)} file(s)`,
+        );
+      }
+      if (mb.legacyBundlerPatterns.length > 0) {
+        lines.push(
+          `- **Legacy bundler patterns:** ${String(mb.legacyBundlerPatterns.length)} occurrence(s)`,
+        );
+      }
+      lines.push("");
+    }
+  }
+
   if (plan.warnings.length > 0) {
     lines.push("## Warnings");
     lines.push("");

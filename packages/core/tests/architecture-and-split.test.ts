@@ -10,6 +10,7 @@ import {
   renderPlanTerminal,
   runPlan,
   runRefactorGate,
+  splitMonolithicFile,
   splitMultiComponentFile,
   type UpgradeStep,
 } from "../src/index.js";
@@ -380,6 +381,64 @@ export default function Widget() {
     expect(parent).toContain("BADGE_LABEL");
 
     // Rule (4): Gate passes with zero parse errors
+    const gate = await runRefactorGate(root, res.writtenFiles);
+    expect(gate.ok).toBe(true);
+    expect(gate.syntaxIssues).toEqual([]);
+  });
+
+  it("Milestone 3: deterministically splits monolithic >300-line single-component files into types, constants, and utils", async () => {
+    const root = await makeTempProject("mono-split");
+    await mkdir(join(root, "src"), { recursive: true });
+    const padding = Array.from({ length: 300 }, (_, i) => `      <li>Row ${String(i)}</li>`).join(
+      "\n",
+    );
+    await writeFile(
+      join(root, "src", "BigView.tsx"),
+      `"use client";
+import React, { useState } from "react";
+
+export interface BigViewProps {
+  title: string;
+}
+
+export const MAX_ROWS = 100;
+
+export function formatTitle(raw: string): string {
+  return raw.trim().toUpperCase();
+}
+
+export default function BigView({ title }: BigViewProps) {
+  const [count, setCount] = useState(0);
+  return (
+    <section>
+      <h1>{formatTitle(title)} ({count}/{MAX_ROWS})</h1>
+      <button onClick={() => setCount(count + 1)}>+</button>
+      <ul>
+${padding}
+      </ul>
+    </section>
+  );
+}
+`,
+      "utf8",
+    );
+
+    const res = await splitMonolithicFile(root, "src/BigView.tsx");
+    expect(res.changed).toBe(true);
+    expect(res.writtenFiles).toEqual(
+      expect.arrayContaining([
+        "src/BigView.types.ts",
+        "src/BigView.constants.ts",
+        "src/BigView.utils.ts",
+        "src/BigView.tsx",
+      ]),
+    );
+
+    const parent = await readFile(join(root, "src", "BigView.tsx"), "utf8");
+    expect(parent).toContain('export type { BigViewProps } from "./BigView.types";');
+    expect(parent).toContain('export { MAX_ROWS } from "./BigView.constants";');
+    expect(parent).toContain('export { formatTitle } from "./BigView.utils";');
+
     const gate = await runRefactorGate(root, res.writtenFiles);
     expect(gate.ok).toBe(true);
     expect(gate.syntaxIssues).toEqual([]);

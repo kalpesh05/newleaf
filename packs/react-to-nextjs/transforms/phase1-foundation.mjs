@@ -72,21 +72,37 @@ if (pkg && typeof pkg === "object") {
   const devDeps =
     pkg.devDependencies && typeof pkg.devDependencies === "object" ? pkg.devDependencies : {};
   if (useTs) {
+    const reactMajor19 = String(deps.react ?? "").includes("19");
     if (!devDeps.typescript) {
       devDeps.typescript = "^5.7.3";
       changed = true;
     }
     if (!devDeps["@types/react"]) {
-      devDeps["@types/react"] = "^18.3.12";
+      devDeps["@types/react"] = reactMajor19 ? "^19.0.0" : "^18.3.12";
       changed = true;
     }
     if (!devDeps["@types/react-dom"]) {
-      devDeps["@types/react-dom"] = "^18.3.1";
+      devDeps["@types/react-dom"] = reactMajor19 ? "^19.0.0" : "^18.3.1";
       changed = true;
     }
     if (!devDeps["@types/node"]) {
       devDeps["@types/node"] = "^22.10.0";
       changed = true;
+    }
+    const extraTypesMap = {
+      lodash: "@types/lodash",
+      uuid: "@types/uuid",
+      "react-redux": "@types/react-redux",
+      express: "@types/express",
+      jest: "@types/jest",
+      "js-cookie": "@types/js-cookie",
+      "crypto-js": "@types/crypto-js",
+    };
+    for (const [pkgName, typesPkg] of Object.entries(extraTypesMap)) {
+      if ((deps[pkgName] || devDeps[pkgName]) && !devDeps[typesPkg] && !deps[typesPkg]) {
+        devDeps[typesPkg] = "latest";
+        changed = true;
+      }
     }
     pkg.devDependencies = devDeps;
   }
@@ -328,9 +344,14 @@ export const OPTIONS = handler;
   }
 }
 
-// Copy .env -> .env.local if .env exists and .env.local is missing, or write .env.local.example
+// Copy .env -> .env.local if .env exists and .env.local is missing, renaming REACT_APP_*/VITE_* -> NEXT_PUBLIC_*
 if ((await exists(join(projectRoot, ".env"))) && !(await exists(join(projectRoot, ".env.local")))) {
-  await copyFile(join(projectRoot, ".env"), join(projectRoot, ".env.local"));
+  const rawEnv = await readFile(join(projectRoot, ".env"), "utf8");
+  const migratedEnv = rawEnv.replace(
+    /^(\s*(?:export\s+)?)(?:REACT_APP|VITE)_([A-Z0-9_]+)(\s*=)/gm,
+    "$1NEXT_PUBLIC_$2$3",
+  );
+  await writeFile(join(projectRoot, ".env.local"), migratedEnv, "utf8");
 } else if (
   detectedEnvKeys.size > 0 &&
   !(await exists(join(projectRoot, ".env.local"))) &&
@@ -402,6 +423,164 @@ if (useTs && !tsconfig) {
   }
   if (tsChanged) {
     await writeFile(tsconfigPath, `${JSON.stringify(tsconfig, null, 2)}\n`, "utf8");
+  }
+}
+
+// 3b. Scaffold TypeScript ambient declarations (next-env.d.ts, modules.d.ts, global.d.ts)
+if (useTs) {
+  const nextEnvPath = join(projectRoot, "next-env.d.ts");
+  if (!(await exists(nextEnvPath))) {
+    await writeFile(
+      nextEnvPath,
+      [
+        '/// <reference types="next" />',
+        '/// <reference types="next/image-types/global" />',
+        "",
+        "// NOTE: This file should not be edited",
+        "// see https://nextjs.org/docs/app/api-reference/config/typescript for more information.",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+  }
+
+  const typesDir = join(projectRoot, "src", "types");
+  await mkdir(typesDir, { recursive: true });
+
+  const modulesDtsPath = join(typesDir, "modules.d.ts");
+  if (!(await exists(modulesDtsPath))) {
+    await writeFile(
+      modulesDtsPath,
+      [
+        "/** Ambient module declarations for stylesheets and static assets. */",
+        'declare module "*.css";',
+        'declare module "*.scss";',
+        'declare module "*.sass";',
+        'declare module "*.less";',
+        'declare module "*.svg" {',
+        '  const content: string | { src: string; height?: number; width?: number };',
+        "  export default content;",
+        "}",
+        'declare module "*.png" {',
+        "  const src: { src: string; height: number; width: number; blurDataURL?: string };",
+        "  export default src;",
+        "}",
+        'declare module "*.jpg" {',
+        "  const src: { src: string; height: number; width: number; blurDataURL?: string };",
+        "  export default src;",
+        "}",
+        'declare module "*.jpeg" {',
+        "  const src: { src: string; height: number; width: number; blurDataURL?: string };",
+        "  export default src;",
+        "}",
+        'declare module "*.webp" {',
+        "  const src: { src: string; height: number; width: number; blurDataURL?: string };",
+        "  export default src;",
+        "}",
+        'declare module "*.gif" {',
+        "  const src: { src: string; height: number; width: number; blurDataURL?: string };",
+        "  export default src;",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+  }
+
+  const detectedGlobals = new Set();
+  const globalSrcFiles = [];
+  async function walkForGlobals(dir) {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name === "node_modules" || entry.name === ".next" || entry.name === ".git") continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) await walkForGlobals(full);
+      else if (/\.(?:js|jsx|ts|tsx)$/.test(entry.name)) globalSrcFiles.push(full);
+    }
+  }
+  await walkForGlobals(join(projectRoot, "src"));
+  const knownSdks = ["Gleap", "gist", "mixpanel", "gtag", "dataLayer", "Intercom", "Stripe", "FB"];
+  for (const f of globalSrcFiles) {
+    try {
+      const txt = await readFile(f, "utf8");
+      for (const sdk of knownSdks) {
+        if (new RegExp(`\\b${sdk}\\b`).test(txt)) detectedGlobals.add(sdk);
+      }
+      for (const m of txt.matchAll(/\bwindow\.([A-Za-z_$][A-Za-z0-9_$]*)\b/g)) {
+        const g = m[1];
+        if (
+          g &&
+          ![
+            "location",
+            "history",
+            "navigator",
+            "document",
+            "innerWidth",
+            "innerHeight",
+            "scrollY",
+            "scrollX",
+            "scrollTo",
+            "open",
+            "close",
+            "alert",
+            "confirm",
+            "prompt",
+            "setTimeout",
+            "clearTimeout",
+            "setInterval",
+            "clearInterval",
+            "fetch",
+            "localStorage",
+            "sessionStorage",
+            "addEventListener",
+            "removeEventListener",
+            "matchMedia",
+            "getComputedStyle",
+            "requestAnimationFrame",
+            "cancelAnimationFrame",
+            "postMessage",
+            "atob",
+            "btoa",
+            "URL",
+            "console",
+            "performance",
+            "crypto",
+          ].includes(g)
+        ) {
+          detectedGlobals.add(g);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const globalDtsPath = join(typesDir, "global.d.ts");
+  if (!(await exists(globalDtsPath))) {
+    const windowMembers = [...detectedGlobals]
+      .sort()
+      .map((g) => `    ${g}?: unknown;`)
+      .join("\n");
+    await writeFile(
+      globalDtsPath,
+      [
+        "/** Global Window & third-party SDK type augmentations. */",
+        "export {};",
+        "",
+        "declare global {",
+        "  interface Window {",
+        windowMembers || "    [key: string]: unknown;",
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
   }
 }
 
