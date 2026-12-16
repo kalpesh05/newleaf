@@ -28,7 +28,7 @@ export function resolveVerifiers(
     (project.scripts.typecheck
       ? pmRun("typecheck")
       : project.language !== "js"
-        ? "npx tsc --noEmit"
+        ? "npx tsc --noEmit --incremental false"
         : undefined);
   if (typecheckCmd) list.push({ verifier: "typecheck", command: typecheckCmd });
 
