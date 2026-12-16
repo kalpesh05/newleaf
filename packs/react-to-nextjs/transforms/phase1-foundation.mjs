@@ -51,6 +51,7 @@ async function readJson(filePath) {
 
 const projectRoot = resolve(process.argv[2] ?? process.cwd());
 const useSafeguard = process.env.NEWLEAF_SAFEGUARD === "1";
+const useTs = process.env.NEWLEAF_TS === "1";
 
 // 1. Update package.json with Next.js dependency & scripts
 const pkgPath = join(projectRoot, "package.json");
@@ -68,12 +69,31 @@ if (pkg && typeof pkg === "object") {
     pkg.dependencies = deps;
     changed = true;
   }
+  const devDeps =
+    pkg.devDependencies && typeof pkg.devDependencies === "object" ? pkg.devDependencies : {};
+  if (useTs) {
+    if (!devDeps.typescript) {
+      devDeps.typescript = "^5.7.3";
+      changed = true;
+    }
+    if (!devDeps["@types/react"]) {
+      devDeps["@types/react"] = "^18.3.12";
+      changed = true;
+    }
+    if (!devDeps["@types/react-dom"]) {
+      devDeps["@types/react-dom"] = "^18.3.1";
+      changed = true;
+    }
+    if (!devDeps["@types/node"]) {
+      devDeps["@types/node"] = "^22.10.0";
+      changed = true;
+    }
+    pkg.devDependencies = devDeps;
+  }
   if (deps["react-scripts"]) {
     delete deps["react-scripts"];
     changed = true;
   }
-  const devDeps =
-    pkg.devDependencies && typeof pkg.devDependencies === "object" ? pkg.devDependencies : {};
   for (const legacyLoader of [
     "ejs-html-loader",
     "html-webpack-plugin",
@@ -172,7 +192,7 @@ if (hasApiProxy) {
   const apiProxyJs = join(apiProxyDir, "route.js");
   if (!(await exists(apiProxyTs)) && !(await exists(apiProxyJs))) {
     await mkdir(apiProxyDir, { recursive: true });
-    const useTsApi = await exists(join(projectRoot, "tsconfig.json"));
+    const useTsApi = useTs || (await exists(join(projectRoot, "tsconfig.json")));
     const proxyCode = useTsApi
       ? `export const dynamic = "force-dynamic";
 
@@ -326,10 +346,40 @@ if ((await exists(join(projectRoot, ".env"))) && !(await exists(join(projectRoot
   );
 }
 
-// 3. Align tsconfig.json for Next.js App Router if present
+// 3. Align or scaffold tsconfig.json for Next.js App Router
 const tsconfigPath = join(projectRoot, "tsconfig.json");
 const tsconfig = await readJson(tsconfigPath);
-if (tsconfig && typeof tsconfig === "object") {
+if (useTs && !tsconfig) {
+  await writeFile(
+    tsconfigPath,
+    `${JSON.stringify(
+      {
+        compilerOptions: {
+          target: "ES2017",
+          lib: ["dom", "dom.iterable", "esnext"],
+          allowJs: true,
+          skipLibCheck: true,
+          strict: false,
+          noEmit: true,
+          esModuleInterop: true,
+          module: "esnext",
+          moduleResolution: "bundler",
+          resolveJsonModule: true,
+          isolatedModules: true,
+          jsx: "preserve",
+          incremental: true,
+          plugins: [{ name: "next" }],
+          paths: { "@/*": ["./*"] },
+        },
+        include: ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
+        exclude: ["node_modules"],
+      },
+      null,
+      2,
+    )}\n`,
+    "utf8",
+  );
+} else if (tsconfig && typeof tsconfig === "object") {
   let tsChanged = false;
   const co =
     tsconfig.compilerOptions && typeof tsconfig.compilerOptions === "object"

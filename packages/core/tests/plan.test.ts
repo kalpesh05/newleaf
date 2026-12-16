@@ -1738,4 +1738,61 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("Milestone 3: converts JS/JSX project to TypeScript (.ts/.tsx) and tsconfig.json when NEWLEAF_TS=1", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-m3-ts-"));
+    try {
+      const phase1 = resolve(
+        __dirname,
+        "../../../packs/react-to-nextjs/transforms/phase1-foundation.mjs",
+      );
+      const phase2 = resolve(
+        __dirname,
+        "../../../packs/react-to-nextjs/transforms/phase2-client-and-env.mjs",
+      );
+      const phase3 = resolve(
+        __dirname,
+        "../../../packs/react-to-nextjs/transforms/phase3-routes-and-nav.mjs",
+      );
+      await mkdir(join(dir, "src", "pages"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "app", dependencies: { react: "18.3.1", "react-redux": "^8.0.0" } }),
+      );
+      await writeFile(join(dir, "src", "store.js"), "export const store = {};\n");
+      await writeFile(
+        join(dir, "src", "pages", "Home.js"),
+        "export default function Home() { return <div>{process.env.API_HOST}</div>; }\n",
+      );
+      await writeFile(
+        join(dir, "src", "App.js"),
+        [
+          'import { Routes, Route } from "react-router-dom";',
+          'import Home from "./pages/Home";',
+          'export default function App() { return <Routes><Route path="/home" element={<Home />} /></Routes>; }',
+        ].join("\n"),
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase1, dir], { cwd: dir, env })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase3, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const tsconfig = JSON.parse(await readFile(join(dir, "tsconfig.json"), "utf8")) as {
+        compilerOptions: { jsx: string };
+      };
+      expect(tsconfig.compilerOptions.jsx).toBe("preserve");
+
+      await expect(access(join(dir, "app", "layout.tsx"))).resolves.toBeUndefined();
+      await expect(access(join(dir, "app", "providers.tsx"))).resolves.toBeUndefined();
+      await expect(
+        access(join(dir, "app", "api", "[...path]", "route.ts")),
+      ).resolves.toBeUndefined();
+      await expect(access(join(dir, "src", "store.ts"))).resolves.toBeUndefined();
+      await expect(access(join(dir, "src", "pages", "Home.tsx"))).resolves.toBeUndefined();
+      await expect(access(join(dir, "app", "home", "page.tsx"))).resolves.toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

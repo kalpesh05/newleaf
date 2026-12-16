@@ -307,6 +307,11 @@ export function createProgram(): Command {
       "Opt-in: wire react-safeguard error boundary & dev inspector into migrated React/Next.js apps",
       false,
     )
+    .option(
+      "--ts",
+      "Convert JS/JSX source and generated Next.js files to TypeScript (.ts/.tsx)",
+      false,
+    )
     .action(
       async (
         opts: {
@@ -319,6 +324,7 @@ export function createProgram(): Command {
           autoBranch: boolean;
           skipInstall: boolean;
           safeguard: boolean;
+          ts: boolean;
         },
         cmd: Command,
       ) => {
@@ -368,6 +374,7 @@ export function createProgram(): Command {
               dryRun: opts.dryRun,
               skipInstall: opts.skipInstall,
               safeguard: opts.safeguard,
+              ts: opts.ts,
               config,
               ...(llmProvider !== undefined ? { llmProvider } : {}),
               logger,
@@ -400,6 +407,7 @@ export function createProgram(): Command {
                 dryRun: opts.dryRun,
                 skipInstall: opts.skipInstall,
                 safeguard: opts.safeguard,
+                ts: opts.ts,
                 config,
                 ...(llmProvider !== undefined ? { llmProvider } : {}),
                 logger,
@@ -411,6 +419,7 @@ export function createProgram(): Command {
                 autoBranch: opts.autoBranch,
                 skipInstall: opts.skipInstall,
                 safeguard: opts.safeguard,
+                ts: opts.ts,
                 config,
                 ...(llmProvider !== undefined ? { llmProvider } : {}),
                 logger,

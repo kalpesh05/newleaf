@@ -1,4 +1,4 @@
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { access, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 
 const SKIP_DIRS = new Set([
@@ -408,6 +408,17 @@ for (const [name, count] of undeclaredCallFiles) {
 }
 const externalGlobals = [...externalGlobalsSet];
 
+const useTs = process.env.NEWLEAF_TS === "1";
+
+async function fileExists(p) {
+  try {
+    await access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 for (let idx = 0; idx < files.length; idx++) {
   const file = files[idx];
   const original = fileContents[idx];
@@ -415,5 +426,17 @@ for (let idx = 0; idx < files.length; idx++) {
   const next = transformClientAndEnv(original, relPath, externalGlobals);
   if (next !== original) {
     await writeFile(file, next, "utf8");
+  }
+  if (
+    useTs &&
+    /\.(?:js|jsx)$/.test(relPath) &&
+    !/(?:^|\/)(?:[^/]+\.config\.|next\.config\.|middleware\.js$|server\.js$)/.test(relPath)
+  ) {
+    const hasJsx = /<[A-Za-z][A-Za-z0-9.]*[\s/>]|<\/[A-Za-z][A-Za-z0-9.]*>/.test(next);
+    const targetExt = hasJsx ? ".tsx" : ".ts";
+    const targetFile = file.replace(/\.(?:js|jsx)$/, targetExt);
+    if (targetFile !== file && !(await fileExists(targetFile))) {
+      await rename(file, targetFile);
+    }
   }
 }
