@@ -10,7 +10,7 @@ Run from your existing React project directory (`--out-dir` creates a new folder
 # 1. Generate the migration plan
 npx --yes --prefer-online @kalpesh05/newleaf@latest plan --target react-to-nextjs
 
-# 2. Apply all migration steps into a new directory (optional: add --safeguard for runtime error boundary & dev inspector)
+# 2. Apply all migration steps into a new directory (optional: --ts for TypeScript, --safeguard for dev inspector)
 npx --yes --prefer-online @kalpesh05/newleaf@latest apply --all --out-dir ../my-app-nextjs --skip-install
 
 # 3. Install, configure .env.local, build, and start

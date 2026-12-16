@@ -254,6 +254,19 @@ for (const file of files) {
   }
 }
 
+const hasBrowserRouterInProviders = await (async () => {
+  for (const p of ["providers.tsx", "providers.jsx"]) {
+    const abs = join(projectRoot, "app", p);
+    if (await exists(abs)) {
+      const txt = await readFile(abs, "utf8");
+      if (txt.includes("BrowserRouter")) return true;
+    }
+  }
+  return false;
+})();
+
+const hasTsConfig = await exists(join(projectRoot, "tsconfig.json"));
+
 const checks = [
   {
     id: "next-config",
@@ -275,6 +288,20 @@ const checks = [
     label: "All REACT_APP_*/VITE_* env vars migrated",
     ok: remainingEnvVars.length === 0,
   },
+  {
+    id: "native-navigation",
+    label: "Native Next.js App Router navigation (no BrowserRouter wrapper in app/providers)",
+    ok: !hasBrowserRouterInProviders,
+  },
+  ...(hasTsConfig
+    ? [
+        {
+          id: "typescript-ready",
+          label: "TypeScript configured (tsconfig.json + app/layout.tsx)",
+          ok: await exists(join(projectRoot, "app", "layout.tsx")),
+        },
+      ]
+    : []),
 ];
 
 const hasBabelRc =
