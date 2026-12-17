@@ -958,6 +958,79 @@ function enhanceTypeScriptSource(source, relPath) {
   }
   visitDynamicObjectLiterals(sf);
 
+  // 3d. Reconcile JS call-site arity vs function/method declarations (e.g. handleDone(a) called with 2 args -> ..._extraArgs: any[])
+  const callArityStats = new Map();
+  function collectCallArity(node) {
+    if (ts.isCallExpression(node)) {
+      let calleeName;
+      if (ts.isIdentifier(node.expression)) {
+        calleeName = node.expression.text;
+      } else if (
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.expression.kind === ts.SyntaxKind.ThisKeyword
+      ) {
+        calleeName = node.expression.name.text;
+      }
+      if (calleeName && !node.arguments.some((a) => ts.isSpreadElement(a))) {
+        const prev = callArityStats.get(calleeName);
+        const argc = node.arguments.length;
+        if (!prev) {
+          callArityStats.set(calleeName, { min: argc, max: argc });
+        } else {
+          if (argc < prev.min) prev.min = argc;
+          if (argc > prev.max) prev.max = argc;
+        }
+      }
+    }
+    ts.forEachChild(node, collectCallArity);
+  }
+  collectCallArity(sf);
+
+  function reconcileFunctionArity(node) {
+    if (
+      (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) &&
+      node.name &&
+      ts.isIdentifier(node.name) &&
+      node.body
+    ) {
+      const stats = callArityStats.get(node.name.text);
+      const params = node.parameters;
+      const hasRest = params.some((p) => Boolean(p.dotDotDotToken));
+      if (stats && !hasRest) {
+        // Mark omitted trailing parameters optional (`?`) when called with fewer args
+        for (let idx = stats.min; idx < params.length; idx += 1) {
+          const p = params[idx];
+          if (
+            p &&
+            !p.questionToken &&
+            !p.initializer &&
+            !p.type &&
+            ts.isIdentifier(p.name)
+          ) {
+            const pos = p.name.getEnd();
+            if (!edits.some((e) => pos >= e.start && pos <= e.end)) {
+              edits.push({ start: pos, end: pos, replacement: "?" });
+            }
+          }
+        }
+        // Append rest parameter when called with more args than declared
+        if (stats.max > params.length) {
+          const closeParenPos = params.end;
+          const sep = params.length > 0 ? ", " : "";
+          if (!edits.some((e) => closeParenPos >= e.start && closeParenPos <= e.end)) {
+            edits.push({
+              start: closeParenPos,
+              end: closeParenPos,
+              replacement: `${sep}..._extraArgs: any[]`,
+            });
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, reconcileFunctionArity);
+  }
+  reconcileFunctionArity(sf);
+
   if (edits.length > 0) {
     edits.sort((a, b) => b.start - a.start);
     for (const edit of edits) {

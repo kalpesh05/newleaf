@@ -2951,4 +2951,34 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("v64: reconciles JS extra/omitted call arguments on same-file methods and functions in --ts mode", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v64-arity-"));
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "src", "Form.jsx"),
+        [
+          'import React, { Component } from "react";',
+          "export class Form extends Component {",
+          "  handleDone(priceId) { return priceId; }",
+          "  submit() { return this.handleDone('p1', 1); }",
+          "  render() { return <button onClick={() => this.submit()}>Go</button>; }",
+          "}",
+          "function helper(a, b) { return a || b; }",
+          "export const x = helper('onlyOne');",
+        ].join("\n"),
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const formTsx = await readFile(join(dir, "src", "Form.tsx"), "utf8");
+      expect(formTsx).toContain("handleDone(priceId, ..._extraArgs: any[])");
+      expect(formTsx).toContain("function helper(a, b?)");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
