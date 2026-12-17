@@ -100,6 +100,7 @@ export interface DependencyAuditItem {
   target: string;
   tier: "pack-backed" | "safe-minor" | "major-gated" | "peer-conflict";
   reason: string;
+  alternative?: string;
 }
 
 export interface UpgradePlan {

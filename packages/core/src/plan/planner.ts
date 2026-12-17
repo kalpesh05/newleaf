@@ -155,6 +155,7 @@ export const DependencyAuditItemSchema = z.object({
   target: z.string().min(1),
   tier: z.enum(["pack-backed", "safe-minor", "major-gated", "peer-conflict"]),
   reason: z.string().min(1),
+  alternative: z.string().optional(),
 });
 
 export const MigrationBreakageSummarySchema = z.object({
@@ -355,6 +356,41 @@ function evaluatePackBlockers(
   return { blockers, dependencyChanges };
 }
 
+const CURATED_ALTERNATIVES: Record<string, string> = {
+  "react-helmet": "Next.js Metadata API (`export const metadata`)",
+  "react-helmet-async": "Next.js Metadata API (`export const metadata`)",
+  "react-router-dom": "Next.js App Router (`app/**/page`, `next/link`, `next/navigation`)",
+  "react-stripe-elements": "@stripe/react-stripe-js + @stripe/stripe-js",
+  moment: "date-fns or dayjs (smaller bundle, tree-shakeable)",
+  "moment-timezone": "date-fns-tz or Intl.DateTimeFormat",
+  "node-sass": "sass (Dart Sass)",
+  jquery: "Native DOM APIs or React refs",
+  request: "native fetch() or undici",
+  tslint: "eslint + typescript-eslint",
+  enzyme: "@testing-library/react + vitest",
+  "react-scripts": "next (Next.js App Router)",
+};
+
+function suggestAlternativePackage(
+  name: string,
+  current: string,
+  packs: LoadedPack[],
+): string | undefined {
+  for (const pack of packs) {
+    const rep = pack.rules.replacements.find((r) => r.name === name);
+    if (rep && rep.suggest.length > 0) {
+      return `${rep.suggest.join(" or ")} (${rep.reason})`;
+    }
+  }
+  if (name === "eslint") {
+    const cur = semver.coerce(current);
+    if (cur && cur.major < 8) {
+      return "eslint@^8.57.1 + eslint-config-next (or eslint@^9)";
+    }
+  }
+  return CURATED_ALTERNATIVES[name];
+}
+
 function buildAllPackageSteps(
   scan: ScanResult,
   packs: LoadedPack[],
@@ -425,6 +461,15 @@ function buildAllPackageSteps(
 
     if (!decision.selectedVersion) {
       warnings.push(decision.rationale);
+      const alt = suggestAlternativePackage(dep.name, dep.current, packs);
+      dependencyAudit.push({
+        name: dep.name,
+        current: dep.current,
+        target: dep.latest,
+        tier: "major-gated",
+        reason: decision.rationale,
+        ...(alt ? { alternative: alt } : {}),
+      });
       continue;
     }
 
@@ -466,12 +511,14 @@ function buildAllPackageSteps(
         "Cross-major update with no AST codemod pack; verify breaking API changes before applying.";
     }
 
+    const alt = suggestAlternativePackage(dep.name, dep.current, packs);
     dependencyAudit.push({
       name: dep.name,
       current: dep.current,
       target: decision.selectedVersion,
       tier,
       reason: auditReason,
+      ...(alt && (tier === "major-gated" || tier === "peer-conflict") ? { alternative: alt } : {}),
     });
 
     if (isSameMajor) {
@@ -1347,11 +1394,12 @@ export function renderUpgradePlanMarkdown(plan: UpgradePlan): string {
   if (plan.dependencyAudit && plan.dependencyAudit.length > 0) {
     md.push(`## Dependency Upgrade Audit (${String(plan.dependencyAudit.length)})`);
     md.push("");
-    md.push("| Package | Current | Target | Tier | Reason |");
-    md.push("|---------|---------|--------|------|--------|");
+    md.push("| Package | Current | Target | Tier | Reason | Alternative |");
+    md.push("|---------|---------|--------|------|--------|-------------|");
     for (const dep of plan.dependencyAudit) {
+      const altText = dep.alternative ? dep.alternative.replace(/\|/g, "\\|") : "—";
       md.push(
-        `| \`${dep.name}\` | \`${dep.current}\` | \`${dep.target}\` | \`${dep.tier}\` | ${dep.reason.replace(/\|/g, "\\|")} |`,
+        `| \`${dep.name}\` | \`${dep.current}\` | \`${dep.target}\` | \`${dep.tier}\` | ${dep.reason.replace(/\|/g, "\\|")} | ${altText} |`,
       );
     }
     md.push("");

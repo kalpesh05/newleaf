@@ -106,6 +106,22 @@ if (pkg && typeof pkg === "object") {
     }
     pkg.devDependencies = devDeps;
   }
+  const existingEslint = String(devDeps.eslint ?? deps.eslint ?? "");
+  const eslintMajorMatch = /(\d+)/.exec(existingEslint);
+  if (eslintMajorMatch?.[1] && Number(eslintMajorMatch[1]) < 8) {
+    if (deps.eslint) {
+      deps.eslint = "^8.57.1";
+      pkg.dependencies = deps;
+    } else {
+      devDeps.eslint = "^8.57.1";
+      pkg.devDependencies = devDeps;
+    }
+    if (!devDeps["eslint-config-next"] && !deps["eslint-config-next"]) {
+      devDeps["eslint-config-next"] = "^15.5.0";
+      pkg.devDependencies = devDeps;
+    }
+    changed = true;
+  }
   if (deps["react-scripts"]) {
     delete deps["react-scripts"];
     changed = true;

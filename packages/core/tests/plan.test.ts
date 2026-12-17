@@ -3126,4 +3126,103 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("v69: suggests alternatives in dependencyAudit & plan.md and upgrades legacy eslint <8 in phase1", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v69-alt-"));
+    const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+    try {
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "v69-fixture",
+            version: "1.0.0",
+            dependencies: { react: "18.2.0", "react-dom": "18.2.0", moment: "2.29.4" },
+            devDependencies: { eslint: "6.8.0" },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify(
+          {
+            name: "v69-fixture",
+            lockfileVersion: 3,
+            packages: {
+              "": {
+                name: "v69-fixture",
+                version: "1.0.0",
+                dependencies: { react: "18.2.0", "react-dom": "18.2.0", moment: "2.29.4" },
+                devDependencies: { eslint: "6.8.0" },
+              },
+              "node_modules/react": { version: "18.2.0" },
+              "node_modules/react-dom": { version: "18.2.0" },
+              "node_modules/moment": { version: "2.29.4" },
+              "node_modules/eslint": { version: "6.8.0", dev: true },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+
+      const plan = await runPlan({
+        projectRoot: dir,
+        targets: ["nextjs"],
+        all: true,
+        safeMajorsOnly: true,
+        packDirs: [PACKS_DIR],
+        scanOptions: {
+          registryClient: {
+            getPackageSummary: (name) => {
+              if (name === "moment") {
+                return Promise.resolve({
+                  name,
+                  latest: "2.31.0",
+                  latestPublishedAt: "2026-10-01T00:00:00Z",
+                  hasProvenance: true,
+                  installScripts: [],
+                  maintainersChanged: true,
+                });
+              }
+              if (name === "eslint") {
+                return Promise.resolve({
+                  name,
+                  latest: "9.0.0",
+                  latestPublishedAt: "2026-10-01T00:00:00Z",
+                  hasProvenance: true,
+                  installScripts: [],
+                  maintainersChanged: false,
+                });
+              }
+              return Promise.resolve(undefined);
+            },
+          },
+          osvClient: OFFLINE_MOCKS.osvClient,
+          eolClient: OFFLINE_MOCKS.eolClient,
+        },
+        now: FIXED_NOW,
+      });
+
+      const byName = new Map((plan.dependencyAudit ?? []).map((d) => [d.name, d]));
+      expect(byName.get("moment")?.alternative).toContain("date-fns");
+      expect(byName.get("eslint")?.alternative).toContain("eslint-config-next");
+
+      const planMd = await readFile(join(dir, ".newleaf", "plan.md"), "utf8");
+      expect(planMd).toContain("| Package | Current | Target | Tier | Reason | Alternative |");
+      expect(planMd).toContain("date-fns");
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase1, dir], { cwd: dir, env })).exitCode).toBe(0);
+      const updatedPkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as {
+        devDependencies?: Record<string, string>;
+      };
+      expect(updatedPkg.devDependencies?.eslint).toBe("^8.57.1");
+      expect(updatedPkg.devDependencies?.["eslint-config-next"]).toBe("^15.5.0");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
