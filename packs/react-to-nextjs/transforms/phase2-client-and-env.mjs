@@ -551,6 +551,14 @@ function inferClassInterfaces(classDecl, compName) {
   const stateTypes = new Map();
   const initialStateKeys = new Set();
   const propKeys = new Set();
+  const declaredMembers = new Set();
+  const instanceFields = new Set();
+
+  for (const m of classDecl.members ?? []) {
+    if (m.name && ts.isIdentifier(m.name)) {
+      declaredMembers.add(m.name.text);
+    }
+  }
 
   function addStateType(key, typeStr, isInitial = false) {
     if (isInitial) initialStateKeys.add(key);
@@ -611,6 +619,17 @@ function inferClassInterfaces(classDecl, compName) {
       }
     }
     if (
+      ts.isBinaryExpression(n) &&
+      n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isPropertyAccessExpression(n.left) &&
+      n.left.expression.kind === ts.SyntaxKind.ThisKeyword
+    ) {
+      const fieldName = n.left.name.text;
+      if (fieldName !== "state" && fieldName !== "props" && !declaredMembers.has(fieldName)) {
+        instanceFields.add(fieldName);
+      }
+    }
+    if (
       ts.isPropertyAccessExpression(n) &&
       ts.isPropertyAccessExpression(n.expression) &&
       n.expression.expression.kind === ts.SyntaxKind.ThisKeyword &&
@@ -640,9 +659,18 @@ function inferClassInterfaces(classDecl, compName) {
     });
   stateLines.push("  [key: string]: any;");
 
+  const instanceFieldsText =
+    instanceFields.size > 0
+      ? `\n${[...instanceFields]
+          .sort()
+          .map((f) => `  ${f}: any;`)
+          .join("\n")}`
+      : "";
+
   return {
     propsIfaceName,
     stateIfaceName,
+    instanceFieldsText,
     propsText: `/** Props for ${compName}. */\nexport interface ${propsIfaceName} {\n${propsLines.join("\n")}\n}\n`,
     stateText: `/** State for ${compName}. */\nexport interface ${stateIfaceName} {\n${stateLines.join("\n")}\n}\n`,
   };
@@ -709,21 +737,25 @@ function enhanceTypeScriptSource(source, relPath) {
   );
   out = out.replace(/^(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=/gm, "export const $1 =");
 
-  // 2. Annotate untyped useState(null), useState([]), useRef(null) and inline JSX event handlers
+  // 2. Annotate untyped useState(null), useState([]), useRef(null), inline JSX event handlers, and void ref callbacks
   out = out.replace(/\buseState\(\s*null\s*\)/g, "useState<any>(null)");
   out = out.replace(/\buseState\(\s*\[\s*\]\s*\)/g, "useState<any[]>([])");
-  out = out.replace(/\buseRef\(\s*null\s*\)/g, "useRef<HTMLElement | null>(null)");
+  out = out.replace(/\buseRef\(\s*null\s*\)/g, "useRef<any>(null)");
   out = out.replace(
     /\bonChange=\{\(\s*([A-Za-z_$][\w$]*)\s*\)\s*=>/g,
-    "onChange={($1: React.ChangeEvent<HTMLInputElement>) =>",
+    "onChange={($1: any) =>",
   );
   out = out.replace(
     /\bonClick=\{\(\s*([A-Za-z_$][\w$]*)\s*\)\s*=>/g,
-    "onClick={($1: React.MouseEvent<HTMLElement>) =>",
+    "onClick={($1: any) =>",
   );
   out = out.replace(
     /\bonSubmit=\{\(\s*([A-Za-z_$][\w$]*)\s*\)\s*=>/g,
-    "onSubmit={($1: React.FormEvent<HTMLFormElement>) =>",
+    "onSubmit={($1: any) =>",
+  );
+  out = out.replace(
+    /\bref=\{\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>\s*\(?\s*(this\.[A-Za-z_$][\w$]*\s*=\s*\1)\s*\)?\s*\}/g,
+    "ref={($1: any) => { $2; }}",
   );
 
   // 3. AST PropTypes -> interface, class Props/State generics, and JSDoc headers on exported symbols
@@ -841,6 +873,13 @@ function enhanceTypeScriptSource(source, relPath) {
           start: heritage.getEnd(),
           end: heritage.getEnd(),
           replacement: `<${propsType}, ${inferred.stateIfaceName}>`,
+        });
+      }
+      if (inferred.instanceFieldsText) {
+        edits.push({
+          start: stmt.members.pos,
+          end: stmt.members.pos,
+          replacement: inferred.instanceFieldsText,
         });
       }
       const start = stmt.getStart(sf);

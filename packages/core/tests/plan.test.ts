@@ -2056,7 +2056,7 @@ describe("planner", () => {
       expect(itemTsx).toContain("status?: 'draft' | 'live';");
       expect(itemTsx).toContain("useState<any>(null)");
       expect(itemTsx).toContain("useState<any[]>([])");
-      expect(itemTsx).toContain("useRef<HTMLElement | null>(null)");
+      expect(itemTsx).toContain("useRef<any>(null)");
       expect(itemTsx).toContain("export default ItemDetail;");
 
       const pageTsx = await readFile(join(dir, "app", "items", "[slug]", "page.tsx"), "utf8");
@@ -2348,7 +2348,7 @@ describe("planner", () => {
       expect(panelTsx).toContain("export interface FilterInputProps");
       expect(panelTsx).toContain("limit?: number;");
       expect(panelTsx).toContain("({ label, limit = 10 }: FilterInputProps)");
-      expect(panelTsx).toContain("(e: React.ChangeEvent<HTMLInputElement>) =>");
+      expect(panelTsx).toContain("(e: any) =>");
       expect(panelTsx).toContain("({ onSelect }: DefaultedBtnProps = {})");
     } finally {
       await rm(dir, { recursive: true, force: true });

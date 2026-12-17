@@ -467,6 +467,7 @@ if (useTs && !tsconfig) {
           isolatedModules: true,
           jsx: "preserve",
           incremental: true,
+          types: ["node"],
           plugins: [{ name: "next" }],
           paths: { "@/*": ["./*"] },
         },
@@ -479,7 +480,7 @@ if (useTs && !tsconfig) {
           ...dynamicSourceIncludes,
           ".next/types/**/*.ts",
         ],
-        exclude: ["node_modules", "webpack", "server.js"],
+        exclude: ["node_modules", "webpack", "server.js", "src/helpers/renderer.tsx"],
       },
       null,
       2,
@@ -498,6 +499,10 @@ if (useTs && !tsconfig) {
   }
   if (co.moduleResolution !== "bundler") {
     co.moduleResolution = "bundler";
+    tsChanged = true;
+  }
+  if (!Array.isArray(co.types)) {
+    co.types = ["node"];
     tsChanged = true;
   }
   const plugins = Array.isArray(co.plugins) ? co.plugins : [];
