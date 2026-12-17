@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { NewLeafConfig } from "../config.js";
@@ -9,6 +10,7 @@ import { parseVerifyFailures } from "./parsers.js";
 export interface VerifierCommand {
   verifier: "build" | "typecheck" | "lint" | "test" | "smoke";
   command: string;
+  resolvedCommand?: string;
 }
 
 export function resolveVerifiers(
@@ -19,27 +21,69 @@ export function resolveVerifiers(
     project.packageManager === "npm" ? `npm run ${script}` : `${project.packageManager} ${script}`;
 
   const list: VerifierCommand[] = [];
+  const isNextBuild = Boolean(project.scripts.build?.includes("next build"));
 
   const buildCmd = config.build ?? (project.scripts.build ? pmRun("build") : undefined);
-  if (buildCmd) list.push({ verifier: "build", command: buildCmd });
+  const buildEntry: VerifierCommand | undefined = buildCmd
+    ? {
+        verifier: "build",
+        command: buildCmd,
+        resolvedCommand: config.build ?? project.scripts.build ?? buildCmd,
+      }
+    : undefined;
 
   const typecheckCmd =
     config.typecheck ??
     (project.scripts.typecheck
       ? pmRun("typecheck")
       : project.language !== "js"
-        ? "npx tsc --noEmit --incremental false"
+        ? "npx tsc --noEmit --incremental false --pretty false"
         : undefined);
-  if (typecheckCmd) list.push({ verifier: "typecheck", command: typecheckCmd });
+  const typecheckEntry: VerifierCommand | undefined = typecheckCmd
+    ? {
+        verifier: "typecheck",
+        command: typecheckCmd,
+        resolvedCommand: config.typecheck ?? project.scripts.typecheck ?? typecheckCmd,
+      }
+    : undefined;
 
-  const lintCmd = config.lint ?? (project.scripts.lint ? pmRun("lint") : undefined);
-  if (lintCmd) list.push({ verifier: "lint", command: lintCmd });
+  // For Next.js builds, run full-repo typecheck BEFORE next build so all TS errors surface at once
+  if (isNextBuild) {
+    if (typecheckEntry) list.push(typecheckEntry);
+    if (buildEntry) list.push(buildEntry);
+  } else {
+    if (buildEntry) list.push(buildEntry);
+    if (typecheckEntry) list.push(typecheckEntry);
+  }
+
+  let lintCmd = config.lint ?? (project.scripts.lint ? pmRun("lint") : undefined);
+  let resolvedLintCmd = config.lint ?? project.scripts.lint ?? lintCmd;
+  if (!lintCmd && isNextBuild) {
+    const lintDirs = ["app", "src", "account"].filter((d) => existsSync(join(project.root, d)));
+    if (lintDirs.length > 0) {
+      lintCmd = `npx eslint ${lintDirs.join(" ")}`;
+      resolvedLintCmd = lintCmd;
+    }
+  }
+  if (lintCmd) {
+    list.push({
+      verifier: "lint",
+      command: lintCmd,
+      ...(resolvedLintCmd !== undefined ? { resolvedCommand: resolvedLintCmd } : {}),
+    });
+  }
 
   const testCmd = config.test ?? (project.scripts.test ? pmRun("test") : undefined);
-  if (testCmd) list.push({ verifier: "test", command: testCmd });
+  if (testCmd) {
+    list.push({
+      verifier: "test",
+      command: testCmd,
+      resolvedCommand: config.test ?? project.scripts.test ?? testCmd,
+    });
+  }
 
   if (config.smoke) {
-    list.push({ verifier: "smoke", command: config.smoke });
+    list.push({ verifier: "smoke", command: config.smoke, resolvedCommand: config.smoke });
   }
 
   return list;
@@ -61,6 +105,7 @@ export async function runVerifiers(options: {
       results.push({
         verifier: item.verifier,
         status: "skipped",
+        ...(item.resolvedCommand !== undefined ? { command: item.resolvedCommand } : {}),
         durationMs: 0,
         logPath: "",
         failures: options.skipReason ? [{ message: options.skipReason }] : [],
@@ -93,6 +138,7 @@ export async function runVerifiers(options: {
     results.push({
       verifier: item.verifier,
       status: res.exitCode === 0 ? "pass" : "fail",
+      ...(item.resolvedCommand !== undefined ? { command: item.resolvedCommand } : {}),
       durationMs: res.durationMs,
       logPath,
       failures: res.exitCode === 0 ? [] : parseVerifyFailures(item.verifier, combined),
@@ -103,10 +149,16 @@ export async function runVerifiers(options: {
 }
 
 export function getRegressions(baseline: VerifyResult[], current: VerifyResult[]): VerifyResult[] {
-  const baselineMap = new Map(baseline.map((b) => [b.verifier, b.status]));
+  const baselineMap = new Map(baseline.map((b) => [b.verifier, b]));
   return current.filter((c) => {
     if (c.status !== "fail") return false;
-    const baseStatus = baselineMap.get(c.verifier);
-    return baseStatus !== "fail";
+    const baseEntry = baselineMap.get(c.verifier);
+    if (!baseEntry || baseEntry.status !== "fail") return true;
+    // If the underlying command changed (e.g. legacy CRA webpack build -> next build),
+    // a failing pre-migration baseline must not mask a failing post-migration build.
+    if (baseEntry.command && c.command && baseEntry.command !== c.command) {
+      return true;
+    }
+    return false;
   });
 }

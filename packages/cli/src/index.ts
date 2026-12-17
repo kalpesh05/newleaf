@@ -10,6 +10,7 @@ import {
   NewLeafError,
   buildVerifyReceipt,
   createLogger,
+  detectProject,
   getStatus,
   loadApplyState,
   loadConfig,
@@ -34,6 +35,7 @@ import {
   runPlan,
   runRollback,
   runScan,
+  runVerifiers,
   scaffoldPack,
   writeVerifyReceipt,
   type LlmProvider,
@@ -669,6 +671,58 @@ export function createProgram(): Command {
         process.stdout.write(
           `Generated ${String(packs.length)} guides and llms.txt in ${outDir}\n`,
         );
+      }
+    });
+
+  program
+    .command("verify")
+    .description("Run build, typecheck, lint, and test verifiers and write .newleaf/verify.json")
+    .option("--dir <path>", "Target project directory", ".")
+    .action(async (opts: { dir: string }, cmd: Command) => {
+      const globals = cmd.optsWithGlobals<{ json?: boolean; verbose?: boolean }>();
+      const projectRoot = resolve(opts.dir);
+      const logger = createLogger({
+        level: globals.verbose ? "debug" : "silent",
+      });
+      try {
+        const { context } = await detectProject(projectRoot);
+        const config = await loadConfig(projectRoot);
+        const results = await runVerifiers({
+          project: context,
+          stepId: "verify",
+          config: config.verify,
+          logger,
+        });
+        const receipt = buildVerifyReceipt({
+          stepResults: [
+            {
+              stepId: "verify",
+              branch: "current",
+              status: results.every((r) => r.status !== "fail") ? "success" : "failed",
+              commits: [],
+              verify: results,
+              repairAttempts: 0,
+              unresolved: [],
+            },
+          ],
+        });
+        const { jsonPath, mdPath } = await writeVerifyReceipt(projectRoot, receipt);
+        if (globals.json) {
+          process.stdout.write(`${JSON.stringify({ receipt, results }, null, 2)}\n`);
+        } else {
+          for (const r of results) {
+            process.stdout.write(`[${r.status.toUpperCase()}] ${r.verifier}\n`);
+          }
+          process.stdout.write(`Receipt: ${jsonPath} / ${mdPath}\n`);
+        }
+        process.exitCode = receipt.overallStatus === "fail" ? 1 : 0;
+      } catch (error) {
+        if (error instanceof NewLeafError) {
+          process.stderr.write(`${error.format()}\n`);
+          process.exitCode = 2;
+          return;
+        }
+        throw error;
       }
     });
 

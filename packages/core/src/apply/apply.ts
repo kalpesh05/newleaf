@@ -444,6 +444,7 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
         finalDepsSnapshot !== "" &&
         initialDepsSnapshot !== finalDepsSnapshot)),
   );
+  const { context: postContext } = await detectProject(root);
   const skipVerifierOptions = hasUnreconciledDeps
     ? {
         skipVerifiers: RUNTIME_VERIFIERS_REQUIRING_INSTALL,
@@ -452,7 +453,7 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
     : {};
 
   let verifyResults: VerifyResult[] = await runVerifiers({
-    project: context,
+    project: postContext,
     stepId: step.id,
     config: config.verify,
     ...skipVerifierOptions,
@@ -464,17 +465,19 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
   let unresolved: string[] = [];
 
   if (regressions.length > 0 && config.repair.enabled) {
-    const det = await applyDeterministicCompileFixes(root, regressions);
-    if (det.fixedFiles.length > 0) {
+    const maxDetIterations = 3;
+    for (let iter = 0; iter < maxDetIterations && regressions.length > 0; iter += 1) {
+      const det = await applyDeterministicCompileFixes(root, regressions);
+      if (det.fixedFiles.length === 0) break;
       const sha = await commitAll(
         root,
-        `newleaf(${step.id}): deterministic compile fixes`,
+        `newleaf(${step.id}): deterministic compile fixes (pass ${String(iter + 1)})`,
         options.logger,
       );
       if (sha) progress.commits.push(sha);
       repairAttempts += 1;
       verifyResults = await runVerifiers({
-        project: context,
+        project: postContext,
         stepId: step.id,
         config: config.verify,
         ...skipVerifierOptions,
@@ -486,7 +489,7 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
 
   if (regressions.length > 0 && config.repair.enabled && options.llmProvider) {
     const repairResult = await runRepairLoop({
-      project: context,
+      project: postContext,
       step,
       baseline,
       initialVerify: verifyResults,

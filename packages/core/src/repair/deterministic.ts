@@ -51,9 +51,30 @@ export async function applyDeterministicCompileFixes(
         }
       }
 
-      // 2. Fix stale .js/.jsx specifier when .ts/.tsx exists on disk
+      // 1b. Fix ToastOptions position string -> as const
+      if (/ToastOptions/.test(f.message) && /Types of property 'position'/.test(f.message)) {
+        for (
+          let i = Math.max(0, lineIdx - 3);
+          i < Math.min(lines.length, (lineIdx >= 0 ? lineIdx : 0) + 5);
+          i += 1
+        ) {
+          const curLine = lines[i];
+          if (curLine && /\bposition\s*:\s*(['"][^'"]+['"])(?!\s*as\s+const)/.test(curLine)) {
+            lines[i] = curLine.replace(
+              /\bposition\s*:\s*(['"][^'"]+['"])/,
+              "position: $1 as const",
+            );
+            changed = true;
+            break;
+          }
+        }
+      }
+
+      // 2. Fix stale .js/.jsx specifier when .ts/.tsx exists on disk (single or double quotes)
       const modMatch =
-        /Cannot find module '(\.[^']+)\.(jsx?)'|Can't resolve '(\.[^']+)\.(jsx?)'/.exec(f.message);
+        /Cannot find module ['"](\.[^'"]+)\.(jsx?)['"]|Can't resolve ['"](\.[^'"]+)\.(jsx?)['"]/.exec(
+          f.message,
+        );
       const specBase = modMatch?.[1] ?? modMatch?.[3];
       const staleExt = modMatch?.[2] ?? modMatch?.[4];
       if (specBase && staleExt) {

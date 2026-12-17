@@ -7,11 +7,13 @@ import {
   VerifyReceiptSchema,
   applyDeterministicCompileFixes,
   buildVerifyReceipt,
+  getRegressions,
   getStatus,
   parsePeerConflictError,
   parseVerifyFailures,
   prepareOutDirWorkspace,
   renderVerifyReceiptMarkdown,
+  resolveVerifiers,
   runApply,
   runApplyAll,
   runCommand,
@@ -482,6 +484,109 @@ describe("apply, repair, resume, and rollback", () => {
       expect(receipt.notVerifiedOrManual.some((i) => i.name === "build")).toBe(true);
       expect(receipt.notVerifiedOrManual.some((i) => i.name === "typecheck")).toBe(true);
       expect(receipt.notVerifiedOrManual.some((i) => i.name === "lint")).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Milestone 3: getRegressions does not let broken legacy build mask failing next build", () => {
+    const baseline = [
+      {
+        verifier: "build",
+        status: "fail" as const,
+        command: "set NODE_ENV=production & webpack",
+        durationMs: 10,
+        logPath: "b0.log",
+        failures: [],
+      },
+    ];
+    const current = [
+      {
+        verifier: "build",
+        status: "fail" as const,
+        command: "next build",
+        durationMs: 10,
+        logPath: "b1.log",
+        failures: [{ message: "Type error" }],
+      },
+    ];
+    const regressions = getRegressions(baseline, current);
+    expect(regressions).toHaveLength(1);
+    expect(regressions[0]?.command).toBe("next build");
+  });
+
+  it("Milestone 3: resolveVerifiers runs full tsc before next build and adds standalone eslint", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-m3-verifiers-"));
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await mkdir(join(dir, "account"), { recursive: true });
+      const verifiers = resolveVerifiers(
+        {
+          root: dir,
+          packageManager: "npm",
+          workspaces: [],
+          nodeVersionSources: [],
+          scripts: { build: "next build" },
+          language: "ts",
+        },
+        {},
+      );
+      expect(verifiers.map((v) => v.verifier)).toEqual(["typecheck", "build", "lint"]);
+      expect(verifiers[0]?.command).toContain("--pretty false");
+      expect(verifiers[2]?.command).toBe("npx eslint src account");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Milestone 3: deterministic repair handles ToastOptions position as const and double-quoted .js imports", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-m3-det-"));
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(join(dir, "src", "helper.ts"), "export const ok = 1;\n");
+      await writeFile(
+        join(dir, "src", "ToastCaller.tsx"),
+        [
+          'import { ok } from "./helper.js";',
+          'toast.error("err", {',
+          '  position: "bottom-left",',
+          "  autoClose: true,",
+          "});",
+        ].join("\n"),
+      );
+
+      const det = await applyDeterministicCompileFixes(dir, [
+        {
+          verifier: "typecheck",
+          status: "fail",
+          durationMs: 1,
+          logPath: "",
+          failures: [
+            {
+              file: "src/ToastCaller.tsx",
+              line: 1,
+              message: 'Cannot find module "./helper.js" or its corresponding type declarations.',
+            },
+            {
+              file: "src/ToastCaller.tsx",
+              line: 2,
+              message:
+                "Argument of type '{ position: string; autoClose: boolean; }' is not assignable to parameter of type 'ToastOptions<unknown>'. Types of property 'position' are incompatible.",
+            },
+            {
+              file: "src/ToastCaller.tsx",
+              line: 4,
+              message: "Type 'true' is not assignable to type 'number | false'.",
+            },
+          ],
+        },
+      ]);
+
+      expect(det.fixedFiles).toEqual(["src/ToastCaller.tsx"]);
+      const updated = await readFile(join(dir, "src", "ToastCaller.tsx"), "utf8");
+      expect(updated).toContain('from "./helper"');
+      expect(updated).toContain('position: "bottom-left" as const');
+      expect(updated).toContain("autoClose: 5000");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

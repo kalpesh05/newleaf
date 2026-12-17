@@ -131,6 +131,7 @@ export interface VerifyFailure {
 export interface VerifyResult {
   verifier: string;
   status: "pass" | "fail" | "skipped";
+  command?: string | undefined;
   durationMs: number;
   logPath: string;
   failures: VerifyFailure[];

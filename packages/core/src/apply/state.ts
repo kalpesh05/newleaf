@@ -17,6 +17,7 @@ export const StepProgressSchema = z.object({
     z.object({
       verifier: z.string(),
       status: z.enum(["pass", "fail", "skipped"]),
+      command: z.string().optional(),
       durationMs: z.number(),
       logPath: z.string(),
       failures: z.array(
