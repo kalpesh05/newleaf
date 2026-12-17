@@ -1,6 +1,6 @@
 {
   "name": "newleaf-core",
-  "version": "0.0.65",
+  "version": "0.0.66",
   "description": "Core engine for NewLeaf: safe, verified JS/TS upgrades, AST codemods, and framework migrations (React to Next.js, Vite, NestJS, Node.js)",
   "license": "MIT",
   "keywords": [

@@ -9,6 +9,7 @@ import type { LlmProvider } from "../llm/provider.js";
 import type { Logger } from "../logger.js";
 import { UpgradePlanSchema } from "../plan/planner.js";
 import { detectProject } from "../project/detect.js";
+import { applyDeterministicCompileFixes } from "../repair/deterministic.js";
 import { runRepairLoop } from "../repair/loop.js";
 import { runCommand } from "../run-command.js";
 import type { StepResult, UpgradePlan, UpgradeStep, VerifyResult } from "../types.js";
@@ -106,6 +107,25 @@ async function collectTextFiles(
       out.set(rel, await readFile(full, "utf8"));
     }
   }
+}
+
+export function parsePeerConflictError(output: string): {
+  isPeerConflict: boolean;
+  summary?: string;
+} {
+  if (!/\bERESOLVE\b|peer dependency conflict|Could not resolve dependency/i.test(output)) {
+    return { isPeerConflict: false };
+  }
+  const lines = output
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) =>
+      /(?:ERESOLVE|Could not resolve dependency|peer\s+\S+|Conflicting peer dependency)/i.test(l),
+    );
+  return {
+    isPeerConflict: true,
+    summary: lines.slice(0, 6).join(" | ") || "Peer dependency resolution conflict (ERESOLVE)",
+  };
 }
 
 function buildTransformEnv(safeguard?: boolean, ts?: boolean): Record<string, string> | undefined {
@@ -272,11 +292,31 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
         "install",
         ...(config.install.ignoreScripts ? ["--ignore-scripts"] : []),
       ];
-      await runCommand(context.packageManager, installArgs, {
+      const installRes = await runCommand(context.packageManager, installArgs, {
         cwd: root,
         ...(options.logger !== undefined ? { logger: options.logger } : {}),
-        throwOnNonZero: true,
+        throwOnNonZero: false,
       });
+      if (installRes.exitCode !== 0) {
+        const combined = `${installRes.stderr}\n${installRes.stdout}`.trim();
+        const peerCheck = parsePeerConflictError(combined);
+        if (peerCheck.isPeerConflict) {
+          throw new NewLeafError({
+            code: "E_PEER_CONFLICT",
+            message: `Dependency install failed due to peer conflict in ${step.id}: ${peerCheck.summary ?? "ERESOLVE"}`,
+            likelyCause:
+              "Upgraded package versions conflict with another dependency's peerDependencies.",
+            nextStep:
+              "Re-run `newleaf plan --all --safe-majors` to gate unbacked major upgrades, or resolve the conflicting peer dependency.",
+          });
+        }
+        throw new NewLeafError({
+          code: "E_COMMAND_FAILED",
+          message: `${context.packageManager} install failed in ${step.id} (exit ${String(installRes.exitCode)})`,
+          likelyCause: combined.slice(0, 400) || "Package installation failed.",
+          nextStep: "Inspect package.json dependencies and retry.",
+        });
+      }
     }
     const sha = await commitAll(root, `newleaf(${step.id}): bump dependencies`, options.logger);
     if (sha) progress.commits.push(sha);
@@ -351,6 +391,26 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
   let regressions = getRegressions(baseline, verifyResults);
   let repairAttempts = 0;
   let unresolved: string[] = [];
+
+  if (regressions.length > 0 && config.repair.enabled) {
+    const det = await applyDeterministicCompileFixes(root, regressions);
+    if (det.fixedFiles.length > 0) {
+      const sha = await commitAll(
+        root,
+        `newleaf(${step.id}): deterministic compile fixes`,
+        options.logger,
+      );
+      if (sha) progress.commits.push(sha);
+      repairAttempts += 1;
+      verifyResults = await runVerifiers({
+        project: context,
+        stepId: step.id,
+        config: config.verify,
+        ...(options.logger !== undefined ? { logger: options.logger } : {}),
+      });
+      regressions = getRegressions(baseline, verifyResults);
+    }
+  }
 
   if (regressions.length > 0 && config.repair.enabled && options.llmProvider) {
     const repairResult = await runRepairLoop({

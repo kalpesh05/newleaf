@@ -6,6 +6,7 @@ export type NewLeafErrorCode =
   | "E_PACK_INVALID"
   | "E_COMMAND_FAILED"
   | "E_COMMAND_TIMEOUT"
+  | "E_PEER_CONFLICT"
   | "E_NOT_IMPLEMENTED";
 
 export interface NewLeafErrorOptions {

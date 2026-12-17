@@ -17,6 +17,21 @@ export function parseVerifyFailures(verifier: string, output: string): VerifyFai
         });
       }
     }
+    // Matches Next.js TypeScript check format: ./path/file.tsx:156:69 followed by Type error: ...
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = (lines[i] ?? "").trim();
+      const nextLoc = /^\.\/([^\s:]+):(\d+):(\d+)$/.exec(trimmed);
+      if (nextLoc?.[1] && nextLoc[2]) {
+        const nextLine = (lines[i + 1] ?? "").trim();
+        if (nextLine.startsWith("Type error:")) {
+          failures.push({
+            file: nextLoc[1],
+            line: Number(nextLoc[2]),
+            message: nextLine,
+          });
+        }
+      }
+    }
   }
 
   if (verifier === "build") {

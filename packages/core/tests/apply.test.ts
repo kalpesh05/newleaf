@@ -1,10 +1,12 @@
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   FakeLlmProvider,
+  applyDeterministicCompileFixes,
   getStatus,
+  parsePeerConflictError,
   parseVerifyFailures,
   prepareOutDirWorkspace,
   runApply,
@@ -227,6 +229,81 @@ describe("apply, repair, resume, and rollback", () => {
     } finally {
       await rm(srcDir, { recursive: true, force: true });
       await rm(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it("v66 Milestone B: parses ERESOLVE peer conflicts, Next.js TS errors, and applies deterministic compile fixes", async () => {
+    const peerErr = parsePeerConflictError(
+      [
+        "npm ERR! code ERESOLVE",
+        "npm ERR! ERESOLVE unable to resolve dependency tree",
+        'npm ERR! Could not resolve dependency: peer react@"^17.0.0" from legacy-widget@1.0.0',
+      ].join("\n"),
+    );
+    expect(peerErr.isPeerConflict).toBe(true);
+    expect(peerErr.summary).toContain("ERESOLVE");
+    expect(parsePeerConflictError("npm ERR! 404 Not Found").isPeerConflict).toBe(false);
+
+    const parsedNext = parseVerifyFailures(
+      "build",
+      [
+        "./account/Addons/InjectedCheckoutForm.tsx:3:15",
+        "Type error: Type 'true' is not assignable to type 'number | false'.",
+      ].join("\n"),
+    );
+    expect(parsedNext).toEqual([
+      {
+        file: "account/Addons/InjectedCheckoutForm.tsx",
+        line: 3,
+        message: "Type error: Type 'true' is not assignable to type 'number | false'.",
+      },
+    ]);
+
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v66-det-"));
+    try {
+      await mkdir(join(dir, "account", "Addons"), { recursive: true });
+      await mkdir(join(dir, "src", "helpers"), { recursive: true });
+      await writeFile(join(dir, "src", "helpers", "crypt.ts"), "export const x = 1;\n");
+      await writeFile(
+        join(dir, "account", "Addons", "InjectedCheckoutForm.tsx"),
+        [
+          'import { x } from "../../src/helpers/crypt.js";',
+          "export function f() {",
+          "  return { autoClose: true, x };",
+          "}",
+        ].join("\n"),
+      );
+
+      const det = await applyDeterministicCompileFixes(dir, [
+        {
+          verifier: "build",
+          status: "fail",
+          durationMs: 10,
+          logPath: "build.log",
+          failures: [
+            {
+              file: "account/Addons/InjectedCheckoutForm.tsx",
+              line: 3,
+              message: "Type error: Type 'true' is not assignable to type 'number | false'.",
+            },
+            {
+              file: "account/Addons/InjectedCheckoutForm.tsx",
+              line: 1,
+              message:
+                "Cannot find module '../../src/helpers/crypt.js' or its corresponding type declarations.",
+            },
+          ],
+        },
+      ]);
+      expect(det.fixedFiles).toEqual(["account/Addons/InjectedCheckoutForm.tsx"]);
+      const updated = await readFile(
+        join(dir, "account", "Addons", "InjectedCheckoutForm.tsx"),
+        "utf8",
+      );
+      expect(updated).toContain('import { x } from "../../src/helpers/crypt";');
+      expect(updated).toContain("autoClose: 5000");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });
