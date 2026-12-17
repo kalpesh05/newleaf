@@ -1,6 +1,6 @@
 {
   "name": "@kalpesh05/newleaf",
-  "version": "0.0.74",
+  "version": "0.0.75",
   "description": "CLI for safe, verified JavaScript/TypeScript upgrades and migrations (React SPA to Next.js App Router, CRA to Vite, Express to NestJS, Node.js, codemods, MCP)",
   "license": "MIT",
   "keywords": [

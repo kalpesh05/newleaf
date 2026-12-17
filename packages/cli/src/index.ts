@@ -42,7 +42,7 @@ import {
   type UpgradePlan,
 } from "newleaf-core";
 
-export const CLI_VERSION = "0.0.74";
+export const CLI_VERSION = "0.0.75";
 
 export function createProgram(): Command {
   const program = new Command();
@@ -687,10 +687,16 @@ export function createProgram(): Command {
       try {
         const { context } = await detectProject(projectRoot);
         const config = await loadConfig(projectRoot);
+        const onProgress = globals.json
+          ? undefined
+          : (msg: string) => {
+              process.stderr.write(`[newleaf] ${msg}\n`);
+            };
         const results = await runVerifiers({
           project: context,
           stepId: "verify",
           config: config.verify,
+          ...(onProgress !== undefined ? { onProgress } : {}),
           logger,
         });
         const receipt = buildVerifyReceipt({
@@ -711,7 +717,8 @@ export function createProgram(): Command {
           process.stdout.write(`${JSON.stringify({ receipt, results }, null, 2)}\n`);
         } else {
           for (const r of results) {
-            process.stdout.write(`[${r.status.toUpperCase()}] ${r.verifier}\n`);
+            const logNote = r.status === "fail" && r.logPath ? ` (log: ${r.logPath})` : "";
+            process.stdout.write(`[${r.status.toUpperCase()}] ${r.verifier}${logNote}\n`);
           }
           process.stdout.write(`Receipt: ${jsonPath} / ${mdPath}\n`);
         }

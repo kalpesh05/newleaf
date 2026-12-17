@@ -95,6 +95,7 @@ export async function runVerifiers(options: {
   config: NewLeafConfig["verify"];
   skipVerifiers?: ReadonlySet<string>;
   skipReason?: string;
+  onProgress?: (msg: string) => void;
   logger?: Logger;
 }): Promise<VerifyResult[]> {
   const commands = resolveVerifiers(options.project, options.config);
@@ -102,6 +103,7 @@ export async function runVerifiers(options: {
 
   for (const item of commands) {
     if (options.skipVerifiers?.has(item.verifier)) {
+      options.onProgress?.(`${item.verifier}: skipped (${options.skipReason ?? "not reconciled"})`);
       results.push({
         verifier: item.verifier,
         status: "skipped",
@@ -113,6 +115,7 @@ export async function runVerifiers(options: {
       continue;
     }
 
+    options.onProgress?.(`Running ${item.verifier} (${item.command})...`);
     const parts = item.command.trim().split(/\s+/);
     const cmd = parts[0];
     if (!cmd) continue;
@@ -135,9 +138,14 @@ export async function runVerifiers(options: {
     const combined = `${res.stdout}\n${res.stderr}`.trim();
     await writeFile(logPath, `${combined}\n`, "utf8");
 
+    const status = res.exitCode === 0 ? "pass" : "fail";
+    options.onProgress?.(
+      `${item.verifier}: ${status} (${(res.durationMs / 1000).toFixed(1)}s)${status === "fail" ? ` — log: ${logPath}` : ""}`,
+    );
+
     results.push({
       verifier: item.verifier,
-      status: res.exitCode === 0 ? "pass" : "fail",
+      status,
       ...(item.resolvedCommand !== undefined ? { command: item.resolvedCommand } : {}),
       durationMs: res.durationMs,
       logPath,

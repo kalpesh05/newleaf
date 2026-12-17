@@ -446,6 +446,7 @@ describe("apply, repair, resume, and rollback", () => {
   it("Milestone 1: --skip-install skips runtime build/typecheck/lint verifiers and marks receipt partial", async () => {
     const dir = await mkdtemp(join(tmpdir(), "newleaf-skip-install-"));
     try {
+      const progressMessages: string[] = [];
       const skipped = await runVerifiers({
         project: {
           root: dir,
@@ -459,8 +460,11 @@ describe("apply, repair, resume, and rollback", () => {
         config: {},
         skipVerifiers: new Set(["build", "typecheck", "lint"]),
         skipReason: "--skip-install: node_modules not reconciled with package.json",
+        onProgress: (msg) => progressMessages.push(msg),
       });
 
+      expect(progressMessages).toHaveLength(3);
+      expect(progressMessages[0]).toContain("skipped");
       expect(skipped).toHaveLength(3);
       expect(skipped.every((v) => v.status === "skipped")).toBe(true);
       expect(skipped[0]?.failures[0]?.message).toContain("--skip-install");
