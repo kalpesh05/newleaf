@@ -1031,6 +1031,112 @@ function enhanceTypeScriptSource(source, relPath) {
   }
   reconcileFunctionArity(sf);
 
+  // 3e. Declare undeclared value identifiers (legacy JS implicit globals like `userCurrency`) so TS2304 doesn't fail strict builds
+  const STANDARD_GLOBALS = new Set([
+    "undefined", "null", "true", "false", "NaN", "Infinity", "globalThis", "window", "self",
+    "document", "navigator", "location", "history", "screen", "localStorage", "sessionStorage",
+    "console", "alert", "confirm", "prompt", "fetch", "Request", "Response", "Headers",
+    "URL", "URLSearchParams", "FormData", "Blob", "File", "FileReader", "Image", "Audio",
+    "Event", "CustomEvent", "MouseEvent", "KeyboardEvent", "ClipboardEvent", "DragEvent",
+    "HTMLElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement", "HTMLFormElement",
+    "Element", "Node", "NodeList", "DOMParser", "MutationObserver", "ResizeObserver",
+    "IntersectionObserver", "AbortController", "WebSocket", "Worker", "XMLHttpRequest",
+    "setTimeout", "clearTimeout", "setInterval", "clearInterval", "requestAnimationFrame",
+    "cancelAnimationFrame", "requestIdleCallback", "cancelIdleCallback", "queueMicrotask",
+    "atob", "btoa", "encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI",
+    "escape", "unescape", "isNaN", "isFinite", "parseInt", "parseFloat", "eval",
+    "Object", "Function", "Boolean", "Symbol", "Error", "TypeError", "RangeError", "SyntaxError",
+    "ReferenceError", "Number", "BigInt", "Math", "Date", "String", "RegExp", "Array",
+    "Int8Array", "Uint8Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array",
+    "Map", "Set", "WeakMap", "WeakSet", "Promise", "Proxy", "Reflect", "JSON", "Intl", "crypto",
+    "process", "Buffer", "global", "__dirname", "__filename", "module", "exports", "require",
+    "React", "JSX", "arguments", "this", "super", "performance", "getComputedStyle", "matchMedia",
+    "scrollTo", "scrollBy", "open", "close", "print", "focus", "blur", "getSelection",
+  ]);
+  const declaredIds = new Set();
+  function collectDeclaredIds(node) {
+    if (ts.isIdentifier(node)) {
+      const p = node.parent;
+      if (
+        (ts.isVariableDeclaration(p) && p.name === node) ||
+        (ts.isBindingElement(p) && p.name === node) ||
+        (ts.isParameter(p) && p.name === node) ||
+        (ts.isFunctionDeclaration(p) && p.name === node) ||
+        (ts.isFunctionExpression(p) && p.name === node) ||
+        (ts.isClassDeclaration(p) && p.name === node) ||
+        (ts.isClassExpression(p) && p.name === node) ||
+        (ts.isImportClause(p) && p.name === node) ||
+        (ts.isImportSpecifier(p) && p.name === node) ||
+        (ts.isNamespaceImport(p) && p.name === node) ||
+        (ts.isTypeAliasDeclaration(p) && p.name === node) ||
+        (ts.isInterfaceDeclaration(p) && p.name === node) ||
+        (ts.isEnumDeclaration(p) && p.name === node) ||
+        (ts.isTypeParameterDeclaration(p) && p.name === node) ||
+        (ts.isCatchClause(p) && p.variableDeclaration?.name === node)
+      ) {
+        declaredIds.add(node.text);
+      }
+    }
+    ts.forEachChild(node, collectDeclaredIds);
+  }
+  collectDeclaredIds(sf);
+
+  const undeclaredIds = new Set();
+  function collectUndeclaredIds(node) {
+    if (ts.isIdentifier(node)) {
+      const name = node.text;
+      if (!STANDARD_GLOBALS.has(name) && !declaredIds.has(name)) {
+        const p = node.parent;
+        const isNonValuePos =
+          (ts.isPropertyAccessExpression(p) && p.name === node) ||
+          (ts.isPropertyAssignment(p) && p.name === node) ||
+          (ts.isShorthandPropertyAssignment(p) && false) ||
+          (ts.isPropertySignature(p) && p.name === node) ||
+          (ts.isMethodDeclaration(p) && p.name === node) ||
+          (ts.isMethodSignature(p) && p.name === node) ||
+          (ts.isPropertyDeclaration(p) && p.name === node) ||
+          (ts.isJsxAttribute(p) && p.name === node) ||
+          ((ts.isJsxOpeningElement(p) || ts.isJsxSelfClosingElement(p) || ts.isJsxClosingElement(p)) &&
+            p.tagName === node &&
+            /^[a-z]/.test(name)) ||
+          (ts.isLabeledStatement(p) && p.label === node) ||
+          (ts.isBreakStatement(p) && p.label === node) ||
+          (ts.isContinueStatement(p) && p.label === node) ||
+          ts.isTypeReferenceNode(p) ||
+          (ts.isTypeOfExpression(p) && p.expression === node) ||
+          (ts.isQualifiedName(p) && p.right === node) ||
+          (ts.isImportEqualsDeclaration(p) && p.name === node) ||
+          (ts.isExportSpecifier(p) && p.propertyName === node);
+        if (!isNonValuePos) {
+          undeclaredIds.add(name);
+        }
+      }
+    }
+    ts.forEachChild(node, collectUndeclaredIds);
+  }
+  collectUndeclaredIds(sf);
+
+  if (undeclaredIds.size > 0) {
+    let insertPos = 0;
+    for (const stmt of sf.statements) {
+      if (
+        ts.isImportDeclaration(stmt) ||
+        (ts.isExpressionStatement(stmt) && ts.isStringLiteral(stmt.expression))
+      ) {
+        insertPos = stmt.getEnd();
+        if (out[insertPos] === "\r" && out[insertPos + 1] === "\n") insertPos += 2;
+        else if (out[insertPos] === "\n") insertPos += 1;
+      } else {
+        break;
+      }
+    }
+    const decls = [...undeclaredIds]
+      .sort()
+      .map((id) => `declare var ${id}: any;`)
+      .join("\n");
+    edits.push({ start: insertPos, end: insertPos, replacement: `${decls}\n` });
+  }
+
   if (edits.length > 0) {
     edits.sort((a, b) => b.start - a.start);
     for (const edit of edits) {

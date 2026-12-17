@@ -3098,4 +3098,32 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("v68: emits ambient declare var for undeclared legacy JS identifiers like userCurrency without touching standard globals", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v68-undecl-"));
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "src", "CardForm.jsx"),
+        [
+          'import React from "react";',
+          "export function CardForm() {",
+          "  console.log(window.location.href);",
+          "  return <div>{userCurrency.toLowerCase()}</div>;",
+          "}",
+        ].join("\n"),
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const cardTsx = await readFile(join(dir, "src", "CardForm.tsx"), "utf8");
+      expect(cardTsx).toContain("declare var userCurrency: any;");
+      expect(cardTsx).not.toContain("declare var console:");
+      expect(cardTsx).not.toContain("declare var window:");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
