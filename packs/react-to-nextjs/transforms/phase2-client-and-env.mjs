@@ -663,6 +663,11 @@ function enhanceTypeScriptSource(source, relPath) {
     "import {$1} from $2;",
   );
   out = out.replace(/^module\.exports\s*=\s*([A-Za-z_$][\w$]*)\s*;?$/gm, "export default $1;");
+  out = out.replace(
+    /^module\.exports\s*=\s*\{\s*([A-Za-z_$][\w$,\s]*)\s*\}\s*;?$/gm,
+    (_, names) => `export { ${names.trim()} };`,
+  );
+  out = out.replace(/^(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=/gm, "export const $1 =");
 
   // 2. Annotate untyped useState(null), useState([]), useRef(null) and inline JSX event handlers
   out = out.replace(/\buseState\(\s*null\s*\)/g, "useState<unknown | null>(null)");

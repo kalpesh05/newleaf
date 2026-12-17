@@ -2845,4 +2845,37 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("v60: converts top-level CJS exports.<name> and module.exports = { ... } to ESM named exports in --ts mode", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v60-cjs-"));
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    try {
+      await mkdir(join(dir, "src", "helpers"), { recursive: true });
+      await writeFile(
+        join(dir, "src", "helpers", "crypt.js"),
+        [
+          'const crypto = require("crypto");',
+          "exports.encrypt = function (text) { return text; };",
+          "exports.decrypt = function (text) { return crypto ? text : text; };",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "helpers", "pair.js"),
+        ["const a = 1;", "const b = 2;", "module.exports = { a, b };"].join("\n"),
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const cryptTs = await readFile(join(dir, "src", "helpers", "crypt.ts"), "utf8");
+      expect(cryptTs).toContain('import crypto from "crypto";');
+      expect(cryptTs).toContain("export const encrypt = function (text)");
+      expect(cryptTs).toContain("export const decrypt = function (text)");
+
+      const pairTs = await readFile(join(dir, "src", "helpers", "pair.ts"), "utf8");
+      expect(pairTs).toContain("export { a, b };");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
