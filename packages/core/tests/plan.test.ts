@@ -3225,4 +3225,36 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("v70: widens class State field types across initial this.state and this.setState() calls", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v70-state-"));
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "src", "DeleteAccount.jsx"),
+        [
+          'import React from "react";',
+          "export class DeleteAccount extends React.Component {",
+          "  constructor(props) {",
+          "    super(props);",
+          "    this.state = { error: false, password: '' };",
+          "  }",
+          "  submit() {",
+          '    this.setState({ error: "Password Required" });',
+          "  }",
+          "  render() { return <div>{this.state.error}</div>; }",
+          "}",
+        ].join("\n"),
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const tsx = await readFile(join(dir, "src", "DeleteAccount.tsx"), "utf8");
+      expect(tsx).toContain("error: boolean | string;");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

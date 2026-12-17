@@ -547,8 +547,17 @@ function containsJsxNode(node) {
 }
 
 function inferClassInterfaces(classDecl, compName) {
-  const stateFields = new Map();
+  const stateTypes = new Map();
   const propKeys = new Set();
+
+  function addStateType(key, typeStr) {
+    let set = stateTypes.get(key);
+    if (!set) {
+      set = new Set();
+      stateTypes.set(key, set);
+    }
+    set.add(typeStr);
+  }
 
   function visit(n) {
     if (
@@ -560,9 +569,9 @@ function inferClassInterfaces(classDecl, compName) {
     ) {
       for (const p of n.initializer.properties) {
         if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name)) {
-          stateFields.set(p.name.text, inferLiteralTsType(p.initializer));
+          addStateType(p.name.text, inferLiteralTsType(p.initializer));
         } else if (ts.isShorthandPropertyAssignment(p)) {
-          stateFields.set(p.name.text, "unknown");
+          addStateType(p.name.text, "any");
         }
       }
     }
@@ -576,9 +585,25 @@ function inferClassInterfaces(classDecl, compName) {
     ) {
       for (const p of n.right.properties) {
         if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name)) {
-          stateFields.set(p.name.text, inferLiteralTsType(p.initializer));
+          addStateType(p.name.text, inferLiteralTsType(p.initializer));
         } else if (ts.isShorthandPropertyAssignment(p)) {
-          stateFields.set(p.name.text, "unknown");
+          addStateType(p.name.text, "any");
+        }
+      }
+    }
+    if (
+      ts.isCallExpression(n) &&
+      ts.isPropertyAccessExpression(n.expression) &&
+      n.expression.expression.kind === ts.SyntaxKind.ThisKeyword &&
+      n.expression.name.text === "setState" &&
+      n.arguments[0] &&
+      ts.isObjectLiteralExpression(n.arguments[0])
+    ) {
+      for (const p of n.arguments[0].properties) {
+        if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name)) {
+          addStateType(p.name.text, inferLiteralTsType(p.initializer));
+        } else if (ts.isShorthandPropertyAssignment(p)) {
+          addStateType(p.name.text, "any");
         }
       }
     }
@@ -599,9 +624,16 @@ function inferClassInterfaces(classDecl, compName) {
   // Use `any` for inferred untyped JS props/index signatures so property/method accesses (e.g. props.stripe.createToken) compile without TS2339
   const propsLines = [...propKeys].sort().map((k) => `  ${k}?: any;`);
   propsLines.push("  [key: string]: any;");
-  const stateLines = [...stateFields.entries()]
+  const stateLines = [...stateTypes.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, t]) => `  ${k}: ${t};`);
+    .map(([k, set]) => {
+      const typeStr = set.has("any")
+        ? "any"
+        : set.size > 1 && set.has("unknown")
+          ? "any"
+          : [...set].sort().join(" | ");
+      return `  ${k}: ${typeStr};`;
+    });
   stateLines.push("  [key: string]: any;");
 
   return {
