@@ -1135,12 +1135,19 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
           await cp(join(root, "package-lock.json"), join(tempDir, "package-lock.json"));
         }
         await updatePackageJsonDeps(tempDir, allPlannedChanges);
-        const dryRes = await runCommand("npm", ["install", "--package-lock-only", "--dry-run"], {
-          cwd: tempDir,
-        });
-        if (dryRes.exitCode !== 0) {
-          const errDetail = `${dryRes.stderr}\n${dryRes.stdout}`.trim().slice(0, 500);
-          warnings.push(`Dry-run dependency resolution reported issues: ${errDetail}`);
+        try {
+          const dryRes = await runCommand("npm", ["install", "--package-lock-only", "--dry-run"], {
+            cwd: tempDir,
+            timeoutMs: 300_000,
+            throwOnNonZero: false,
+          });
+          if (dryRes.exitCode !== 0) {
+            const errDetail = `${dryRes.stderr}\n${dryRes.stdout}`.trim().slice(0, 500);
+            warnings.push(`Dry-run dependency resolution reported issues: ${errDetail}`);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          warnings.push(`Dry-run dependency resolution did not complete: ${msg}`);
         }
       } finally {
         await rm(tempDir, { recursive: true, force: true });

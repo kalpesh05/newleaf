@@ -42,7 +42,7 @@ import {
   type UpgradePlan,
 } from "newleaf-core";
 
-export const CLI_VERSION = "0.0.71";
+export const CLI_VERSION = "0.0.72";
 
 export function createProgram(): Command {
   const program = new Command();
