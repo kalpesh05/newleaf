@@ -839,6 +839,125 @@ function enhanceTypeScriptSource(source, relPath) {
     }
   }
 
+  // 3b. Convert top-level `module.exports = { ... }` object literals (including methods & multi-line) into named ESM exports + default export
+  const topDeclaredNames = new Set();
+  for (const stmt of sf.statements) {
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name)) topDeclaredNames.add(decl.name.text);
+      }
+    } else if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+      topDeclaredNames.add(stmt.name.text);
+    } else if (ts.isClassDeclaration(stmt) && stmt.name) {
+      topDeclaredNames.add(stmt.name.text);
+    }
+  }
+  for (const stmt of sf.statements) {
+    if (
+      ts.isExpressionStatement(stmt) &&
+      ts.isBinaryExpression(stmt.expression) &&
+      stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      stmt.expression.left.getText(sf) === "module.exports" &&
+      ts.isObjectLiteralExpression(stmt.expression.right)
+    ) {
+      const obj = stmt.expression.right;
+      const exportedParts = [];
+      const shorthandExports = [];
+      const defaultKeys = [];
+      let canConvertAll = obj.properties.length > 0;
+      for (const prop of obj.properties) {
+        if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name)) {
+          const name = prop.name.text;
+          const initText = out.slice(prop.initializer.getStart(sf), prop.initializer.getEnd());
+          if (topDeclaredNames.has(name)) {
+            if (initText === name) {
+              shorthandExports.push(name);
+              defaultKeys.push(name);
+            } else {
+              canConvertAll = false;
+              break;
+            }
+          } else {
+            topDeclaredNames.add(name);
+            exportedParts.push(`export const ${name} = ${initText};`);
+            defaultKeys.push(name);
+          }
+        } else if (ts.isShorthandPropertyAssignment(prop)) {
+          shorthandExports.push(prop.name.text);
+          defaultKeys.push(prop.name.text);
+        } else if (ts.isMethodDeclaration(prop) && ts.isIdentifier(prop.name)) {
+          const name = prop.name.text;
+          if (topDeclaredNames.has(name)) {
+            canConvertAll = false;
+            break;
+          }
+          topDeclaredNames.add(name);
+          const isAsync = prop.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)
+            ? "async "
+            : "";
+          const sigAndBody = out.slice(prop.name.getEnd(), prop.getEnd());
+          exportedParts.push(`export ${isAsync}function ${name}${sigAndBody}`);
+          defaultKeys.push(name);
+        } else {
+          canConvertAll = false;
+          break;
+        }
+      }
+      if (canConvertAll) {
+        if (shorthandExports.length > 0) {
+          exportedParts.push(`export { ${shorthandExports.join(", ")} };`);
+        }
+        exportedParts.push(`export default { ${defaultKeys.join(", ")} };`);
+        edits.push({
+          start: stmt.getStart(sf),
+          end: stmt.getEnd(),
+          replacement: exportedParts.join("\n"),
+        });
+      }
+    }
+  }
+
+  // 3c. Annotate object literal variables that receive dynamic property assignments (e.g. paymentObj.extraUsers = ...)
+  function visitDynamicObjectLiterals(node) {
+    if (
+      ts.isVariableDeclaration(node) &&
+      !node.type &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      ts.isObjectLiteralExpression(node.initializer)
+    ) {
+      const varName = node.name.text;
+      const litKeys = new Set();
+      for (const p of node.initializer.properties) {
+        if (
+          (ts.isPropertyAssignment(p) ||
+            ts.isShorthandPropertyAssignment(p) ||
+            ts.isMethodDeclaration(p)) &&
+          ts.isIdentifier(p.name)
+        ) {
+          litKeys.add(p.name.text);
+        }
+      }
+      const assignRe = new RegExp(`\\b${varName}\\.([A-Za-z_$][\\w$]*)\\s*=(?!=)`, "g");
+      let needsRecord = false;
+      for (const m of out.matchAll(assignRe)) {
+        if (m[1] && !litKeys.has(m[1])) {
+          needsRecord = true;
+          break;
+        }
+      }
+      if (needsRecord) {
+        const pos = node.name.getEnd();
+        const hasOverlap = edits.some((e) => pos >= e.start && pos <= e.end);
+        if (!hasOverlap) {
+          edits.push({ start: pos, end: pos, replacement: ": Record<string, any>" });
+        }
+      }
+    }
+    ts.forEachChild(node, visitDynamicObjectLiterals);
+  }
+  visitDynamicObjectLiterals(sf);
+
   if (edits.length > 0) {
     edits.sort((a, b) => b.start - a.start);
     for (const edit of edits) {

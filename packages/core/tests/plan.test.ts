@@ -2905,4 +2905,46 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("v62: converts multiline module.exports = { key: val, fn() {} } to ESM named exports and annotates dynamic object literals", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v62-const-"));
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "src", "const.js"),
+        [
+          "module.exports = {",
+          "  MAX_FILES: 10,",
+          "  emailsToExludes: ['a@b.com'],",
+          "  LighterColor(c) { return c; },",
+          "};",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "checkout.js"),
+        [
+          "export function runPay(extra) {",
+          "  const paymentObj = { priceId: 'p1' };",
+          "  if (extra) { paymentObj.extraUsers = extra; }",
+          "  return paymentObj;",
+          "}",
+        ].join("\n"),
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const constTs = await readFile(join(dir, "src", "const.ts"), "utf8");
+      expect(constTs).toContain("export const MAX_FILES = 10;");
+      expect(constTs).toContain("export const emailsToExludes = ['a@b.com'];");
+      expect(constTs).toContain("export function LighterColor(c) { return c; }");
+      expect(constTs).toContain("export default { MAX_FILES, emailsToExludes, LighterColor };");
+
+      const checkoutTs = await readFile(join(dir, "src", "checkout.ts"), "utf8");
+      expect(checkoutTs).toContain("const paymentObj: Record<string, any> = { priceId: 'p1' };");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
