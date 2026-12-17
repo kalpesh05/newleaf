@@ -2339,7 +2339,7 @@ describe("planner", () => {
 
       const panelTsx = await readFile(join(dir, "src", "Panel.tsx"), "utf8");
       expect(panelTsx).toContain("export interface PanelProps");
-      expect(panelTsx).toContain("heading?: unknown;");
+      expect(panelTsx).toContain("heading?: any;");
       expect(panelTsx).toContain("export interface PanelState");
       expect(panelTsx).toContain("open: boolean;");
       expect(panelTsx).toContain("count: number;");
@@ -2874,6 +2874,33 @@ describe("planner", () => {
 
       const pairTs = await readFile(join(dir, "src", "helpers", "pair.ts"), "utf8");
       expect(pairTs).toContain("export { a, b };");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("v61: infers any for untyped class/function props so nested method calls (this.props.stripe.createToken) typecheck", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v61-props-"));
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "src", "Checkout.jsx"),
+        [
+          'import React, { Component } from "react";',
+          "export class Checkout extends Component {",
+          "  handlePay() { return this.props.stripe.createToken({}); }",
+          "  render() { return <button onClick={() => this.handlePay()}>Pay</button>; }",
+          "}",
+        ].join("\n"),
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const checkoutTsx = await readFile(join(dir, "src", "Checkout.tsx"), "utf8");
+      expect(checkoutTsx).toContain("stripe?: any;");
+      expect(checkoutTsx).toContain("[key: string]: any;");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -596,12 +596,13 @@ function inferClassInterfaces(classDecl, compName) {
 
   const propsIfaceName = `${compName}Props`;
   const stateIfaceName = `${compName}State`;
-  const propsLines = [...propKeys].sort().map((k) => `  ${k}?: unknown;`);
-  propsLines.push("  [key: string]: unknown;");
+  // Use `any` for inferred untyped JS props/index signatures so property/method accesses (e.g. props.stripe.createToken) compile without TS2339
+  const propsLines = [...propKeys].sort().map((k) => `  ${k}?: any;`);
+  propsLines.push("  [key: string]: any;");
   const stateLines = [...stateFields.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([k, t]) => `  ${k}: ${t};`);
-  stateLines.push("  [key: string]: unknown;");
+  stateLines.push("  [key: string]: any;");
 
   return {
     propsIfaceName,
@@ -620,7 +621,7 @@ function inferFunctionPropsInterface(fnNode, compName) {
   if (ts.isObjectBindingPattern(firstParam.name)) {
     for (const el of firstParam.name.elements) {
       if (ts.isIdentifier(el.name)) {
-        fields.set(el.name.text, el.initializer ? inferLiteralTsType(el.initializer) : "unknown");
+        fields.set(el.name.text, el.initializer ? inferLiteralTsType(el.initializer) : "any");
       }
     }
   } else if (ts.isIdentifier(firstParam.name)) {
@@ -631,7 +632,7 @@ function inferFunctionPropsInterface(fnNode, compName) {
         ts.isIdentifier(n.expression) &&
         n.expression.text === paramName
       ) {
-        fields.set(n.name.text, "unknown");
+        fields.set(n.name.text, "any");
       }
       ts.forEachChild(n, visit);
     }
@@ -643,7 +644,7 @@ function inferFunctionPropsInterface(fnNode, compName) {
   const lines = [...fields.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([k, t]) => `  ${k}?: ${t};`);
-  lines.push("  [key: string]: unknown;");
+  lines.push("  [key: string]: any;");
   return {
     ifaceName,
     ifaceText: `/** Props for ${compName}. */\nexport interface ${ifaceName} {\n${lines.join("\n")}\n}\n`,
