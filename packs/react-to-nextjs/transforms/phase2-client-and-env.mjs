@@ -1091,6 +1091,10 @@ function enhanceTypeScriptSource(source, relPath) {
     "process", "Buffer", "global", "__dirname", "__filename", "module", "exports", "require",
     "React", "JSX", "arguments", "this", "super", "performance", "getComputedStyle", "matchMedia",
     "scrollTo", "scrollBy", "open", "close", "print", "focus", "blur", "getSelection",
+    "default", "class", "function", "var", "let", "const", "return", "if", "else", "for",
+    "while", "do", "switch", "case", "break", "continue", "try", "catch", "finally", "throw",
+    "new", "typeof", "instanceof", "void", "delete", "in", "of", "import", "export", "from",
+    "as", "await", "async", "yield", "extends", "implements", "interface", "type", "enum",
   ]);
   const declaredIds = new Set();
   function collectDeclaredIds(node) {
@@ -1145,6 +1149,8 @@ function enhanceTypeScriptSource(source, relPath) {
           (ts.isTypeOfExpression(p) && p.expression === node) ||
           (ts.isQualifiedName(p) && p.right === node) ||
           (ts.isImportEqualsDeclaration(p) && p.name === node) ||
+          (ts.isImportSpecifier(p) && p.propertyName === node) ||
+          (ts.isBindingElement(p) && p.propertyName === node) ||
           (ts.isExportSpecifier(p) && p.propertyName === node);
         if (!isNonValuePos) {
           undeclaredIds.add(name);
@@ -1207,6 +1213,8 @@ async function fileExists(p) {
 
 async function collectPkgNodeScripts(root) {
   const protectedScripts = new Set();
+  const queue = [];
+  const visited = new Set();
   try {
     const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
     const scripts = pkg.scripts && typeof pkg.scripts === "object" ? pkg.scripts : {};
@@ -1216,7 +1224,34 @@ async function collectPkgNodeScripts(root) {
         const target = m[1]?.replace(/^\.\//, "");
         if (!target) continue;
         protectedScripts.add(target);
-        if (!target.endsWith(".js")) protectedScripts.add(`${target}.js`);
+        const jsTarget = target.endsWith(".js") ? target : `${target}.js`;
+        protectedScripts.add(jsTarget);
+        queue.push(join(root, jsTarget));
+      }
+    }
+    // Protect local CJS modules required by protected Node scripts (e.g. genrateSitemap.js -> ./getCache)
+    while (queue.length > 0) {
+      const curFile = queue.pop();
+      if (!curFile || visited.has(curFile)) continue;
+      visited.add(curFile);
+      let txt;
+      try {
+        txt = await readFile(curFile, "utf8");
+      } catch {
+        continue;
+      }
+      for (const m of txt.matchAll(/\brequire\(\s*["'](\.[^"']+)["']\s*\)/g)) {
+        const spec = m[1];
+        if (!spec) continue;
+        const absBase = resolve(dirname(curFile), spec);
+        for (const cand of [absBase, `${absBase}.js`, join(absBase, "index.js")]) {
+          if (existsSync(cand)) {
+            const relCand = relative(root, cand).replace(/\\/g, "/");
+            protectedScripts.add(relCand);
+            queue.push(cand);
+            break;
+          }
+        }
       }
     }
   } catch {

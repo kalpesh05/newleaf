@@ -3406,4 +3406,34 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("v73: skips reserved keyword default in declare var and protects CJS modules required by prebuild scripts", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v73-default-prebuild-"));
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "prebuild-test", scripts: { prebuild: "node genrateSitemap" } }),
+      );
+      await writeFile(join(dir, "genrateSitemap.js"), 'const cache = require("./getCache");\n');
+      await writeFile(join(dir, "getCache.js"), "module.exports = { ok: true };\n");
+      await writeFile(
+        join(dir, "src", "LostConnectionModel.jsx"),
+        'import { default as React } from "react";\nexport default function Lost() { return <div />; }\n',
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const lostTsx = await readFile(join(dir, "src", "LostConnectionModel.tsx"), "utf8");
+      expect(lostTsx).not.toContain("declare var default");
+
+      // getCache.js required by protected genrateSitemap.js must remain .js (not renamed to .ts)
+      const cacheJs = await readFile(join(dir, "getCache.js"), "utf8");
+      expect(cacheJs).toContain("module.exports");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

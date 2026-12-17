@@ -153,6 +153,32 @@ if (pkg && typeof pkg === "object") {
   if (changed) {
     await writeFile(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
   }
+
+  // 1b. Align legacy CRA .eslintrc.json ("react-app", "prettier") to Next.js ("next/core-web-vitals")
+  const eslintrcPath = join(projectRoot, ".eslintrc.json");
+  const eslintrc = await readJson(eslintrcPath);
+  if (eslintrc && typeof eslintrc === "object" && !Array.isArray(eslintrc)) {
+    const ext = Array.isArray(eslintrc.extends)
+      ? eslintrc.extends
+      : typeof eslintrc.extends === "string"
+        ? [eslintrc.extends]
+        : [];
+    const hasCraOrPrettier = ext.includes("react-app") || ext.includes("prettier");
+    if (hasCraOrPrettier) {
+      const nextExt = ext
+        .map((e) => (e === "react-app" ? "next/core-web-vitals" : e))
+        .filter((e) => e !== "prettier" || devDeps["eslint-config-prettier"] || deps["eslint-config-prettier"]);
+      if (!nextExt.includes("next/core-web-vitals")) nextExt.unshift("next/core-web-vitals");
+      eslintrc.extends = nextExt;
+      if (Array.isArray(eslintrc.plugins) && !devDeps["eslint-plugin-prettier"] && !deps["eslint-plugin-prettier"]) {
+        eslintrc.plugins = eslintrc.plugins.filter((p) => p !== "prettier");
+        if (eslintrc.rules && typeof eslintrc.rules === "object") {
+          delete eslintrc.rules["prettier/prettier"];
+        }
+      }
+      await writeFile(eslintrcPath, `${JSON.stringify(eslintrc, null, 2)}\n`, "utf8");
+    }
+  }
 }
 
 // 2. Scaffold next.config.mjs (with images.unoptimized and detected non-NEXT_PUBLIC_ env vars)
