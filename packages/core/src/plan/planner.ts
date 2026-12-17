@@ -18,6 +18,7 @@ import {
   type ScanResult,
   type UpgradePlan,
   type UpgradeStep,
+  type DependencyAuditItem,
 } from "../types.js";
 import { selectSafeTarget } from "./safe-target.js";
 
@@ -148,6 +149,14 @@ export const PreExistingIssueSchema = z.object({
   message: z.string().min(1),
 });
 
+export const DependencyAuditItemSchema = z.object({
+  name: z.string().min(1),
+  current: z.string().min(1),
+  target: z.string().min(1),
+  tier: z.enum(["pack-backed", "safe-minor", "major-gated", "peer-conflict"]),
+  reason: z.string().min(1),
+});
+
 export const MigrationBreakageSummarySchema = z.object({
   routeGroups: z.array(
     z.object({
@@ -190,6 +199,7 @@ export const UpgradePlanSchema = z.object({
   tsReadiness: TsReadinessSummarySchema.optional(),
   migrationBreakages: MigrationBreakageSummarySchema.optional(),
   preExistingIssues: z.array(PreExistingIssueSchema).optional(),
+  dependencyAudit: z.array(DependencyAuditItemSchema).optional(),
 });
 
 const SUBJECT_ALIASES: Record<string, string> = {
@@ -351,11 +361,20 @@ function buildAllPackageSteps(
   policy: NonNullable<RunScanOptions["config"]>["policy"],
   now: Date,
   startIndex: number,
-): { steps: UpgradeStep[]; warnings: string[] } {
+  targetPeerVersions: Map<string, string>,
+  safeMajorsOnly: boolean,
+): { steps: UpgradeStep[]; warnings: string[]; dependencyAudit: DependencyAuditItem[] } {
   const steps: UpgradeStep[] = [];
   const warnings: string[] = [];
+  const dependencyAudit: DependencyAuditItem[] = [];
   const patchMinorChanges: { name: string; to: string }[] = [];
   const patchMinorBlockers: string[] = [];
+  const packSubjects = new Set<string>();
+  for (const p of packs) {
+    packSubjects.add(p.manifest.subject);
+    for (const dm of p.rules.dependencyMoves) packSubjects.add(dm.name);
+    for (const comp of p.rules.companions) packSubjects.add(comp.name);
+  }
 
   const knownBadByPkg = new Map<string, string[]>();
   for (const pack of packs) {
@@ -367,7 +386,14 @@ function buildAllPackageSteps(
 
   const majorGroups = new Map<
     string,
-    { name: string; current: string; toVersion: string; rationale: string }[]
+    {
+      name: string;
+      current: string;
+      toVersion: string;
+      rationale: string;
+      blockers: string[];
+      highRisk: boolean;
+    }[]
   >();
 
   const directDeps = scan.dependencies.filter((d) => d.kind === "dep" || d.kind === "dev");
@@ -405,8 +431,58 @@ function buildAllPackageSteps(
     const selectedCoerced = semver.coerce(decision.selectedVersion);
     if (!selectedCoerced) continue;
 
-    if (semver.major(selectedCoerced) === semver.major(cur)) {
+    const peerConflicts: string[] = [];
+    if (dep.peers) {
+      for (const [peerName, peerRange] of Object.entries(dep.peers)) {
+        const targetPeerVer = targetPeerVersions.get(peerName);
+        const coercedTarget = targetPeerVer ? semver.coerce(targetPeerVer) : null;
+        if (coercedTarget && !semver.satisfies(coercedTarget, peerRange)) {
+          peerConflicts.push(
+            `peer ${peerName}@${peerRange} conflicts with target ${peerName}@${coercedTarget.version}`,
+          );
+        }
+      }
+    }
+    if (dep.deprecated) {
+      peerConflicts.push(`deprecated: ${dep.deprecated}`);
+    }
+
+    const isSameMajor = semver.major(selectedCoerced) === semver.major(cur);
+    const isPackBacked = packSubjects.has(dep.name);
+    let tier: DependencyAuditItem["tier"];
+    let auditReason: string;
+    if (peerConflicts.length > 0) {
+      tier = "peer-conflict";
+      auditReason = peerConflicts.join("; ");
+    } else if (isPackBacked) {
+      tier = "pack-backed";
+      auditReason = `Covered by migration/upgrade pack for "${dep.name}".`;
+    } else if (isSameMajor) {
+      tier = "safe-minor";
+      auditReason = "Same-major update passing cooldown and known-bad checks.";
+    } else {
+      tier = "major-gated";
+      auditReason =
+        "Cross-major update with no AST codemod pack; verify breaking API changes before applying.";
+    }
+
+    dependencyAudit.push({
+      name: dep.name,
+      current: dep.current,
+      target: decision.selectedVersion,
+      tier,
+      reason: auditReason,
+    });
+
+    if (isSameMajor) {
       patchMinorChanges.push({ name: dep.name, to: `^${decision.selectedVersion}` });
+      if (peerConflicts.length > 0) {
+        patchMinorBlockers.push(`${dep.name}: ${peerConflicts.join("; ")}`);
+      }
+    } else if (safeMajorsOnly && tier === "major-gated") {
+      warnings.push(
+        `Gated unbacked major upgrade ${dep.name} ${dep.current} -> ${decision.selectedVersion} (--safe-majors).`,
+      );
     } else {
       const scopeMatch = /^(@[^/]+)\//.exec(dep.name);
       const groupKey = scopeMatch?.[1] ?? dep.name;
@@ -416,6 +492,8 @@ function buildAllPackageSteps(
         current: dep.current,
         toVersion: decision.selectedVersion,
         rationale: decision.rationale,
+        blockers: peerConflicts.map((c) => `${dep.name}: ${c}`),
+        highRisk: peerConflicts.length > 0 || !isPackBacked,
       });
       majorGroups.set(groupKey, list);
     }
@@ -424,6 +502,8 @@ function buildAllPackageSteps(
   for (const [groupKey, items] of majorGroups.entries()) {
     const first = items[0];
     if (!first) continue;
+    const groupBlockers = items.flatMap((i) => i.blockers);
+    const isHighRisk = items.some((i) => i.highRisk);
     if (items.length === 1) {
       steps.push({
         id: "pending",
@@ -433,9 +513,9 @@ function buildAllPackageSteps(
         to: first.toVersion,
         dependencyChanges: [{ name: first.name, to: `^${first.toVersion}` }],
         transforms: [],
-        risk: "medium",
+        risk: isHighRisk ? "high" : "medium",
         targetRationale: first.rationale,
-        blockers: [],
+        blockers: groupBlockers,
         dependsOn: [],
       });
     } else {
@@ -447,9 +527,9 @@ function buildAllPackageSteps(
         to: "major",
         dependencyChanges: items.map((item) => ({ name: item.name, to: `^${item.toVersion}` })),
         transforms: [],
-        risk: "medium",
+        risk: isHighRisk ? "high" : "medium",
         targetRationale: `Grouped ${String(items.length)} ${groupKey}/* packages passing ${String(policy.minReleaseAgeDays)}-day cooldown and known-bad checks.`,
-        blockers: [],
+        blockers: groupBlockers,
         dependsOn: [],
       });
     }
@@ -481,7 +561,7 @@ function buildAllPackageSteps(
     step.dependsOn = prev ? [prev.id] : [];
   }
 
-  return { steps: ordered, warnings };
+  return { steps: ordered, warnings, dependencyAudit };
 }
 
 function suggestSplitOutputPath(file: string, suffix: string): string {
@@ -667,6 +747,7 @@ export interface RunPlanOptions {
   projectRoot: string;
   targets?: string[];
   all?: boolean;
+  safeMajorsOnly?: boolean;
   packDirs?: string[];
   scanResult?: ScanResult;
   scanOptions?: Omit<RunScanOptions, "projectRoot">;
@@ -864,15 +945,31 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
     }
   }
 
+  let dependencyAudit: DependencyAuditItem[] = [];
   if (options.all) {
     const policy = options.scanOptions?.config?.policy ?? {
       minReleaseAgeDays: 7,
       allowYoungIfSecurityFix: true,
       requireProvenance: false,
     };
-    const allResult = buildAllPackageSteps(scan, packs, policy, now, steps.length + 1);
+    const targetPeerVersions = new Map<string, string>();
+    for (const s of steps) {
+      for (const dc of s.dependencyChanges) {
+        targetPeerVersions.set(dc.name, dc.to);
+      }
+    }
+    const allResult = buildAllPackageSteps(
+      scan,
+      packs,
+      policy,
+      now,
+      steps.length + 1,
+      targetPeerVersions,
+      Boolean(options.safeMajorsOnly),
+    );
     steps.push(...allResult.steps);
     warnings.push(...allResult.warnings);
+    dependencyAudit = allResult.dependencyAudit;
   }
 
   if (options.dryRunResolve && scan.project.packageManager === "npm") {
@@ -897,6 +994,7 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
     ...(arch.tsReadiness ? { tsReadiness: arch.tsReadiness } : {}),
     ...(arch.migrationBreakages ? { migrationBreakages: arch.migrationBreakages } : {}),
     ...(dedupedIssues.length > 0 ? { preExistingIssues: dedupedIssues } : {}),
+    ...(dependencyAudit.length > 0 ? { dependencyAudit } : {}),
   };
   UpgradePlanSchema.parse(plan);
 
@@ -1072,6 +1170,16 @@ export function renderPlanTerminal(plan: UpgradePlan): string {
     }
   }
 
+  if (plan.dependencyAudit && plan.dependencyAudit.length > 0) {
+    const counts = { "pack-backed": 0, "safe-minor": 0, "major-gated": 0, "peer-conflict": 0 };
+    for (const item of plan.dependencyAudit) counts[item.tier] += 1;
+    lines.push("");
+    lines.push("Dependency Upgrade Audit:");
+    lines.push(
+      `  * ${String(counts["pack-backed"])} pack-backed, ${String(counts["safe-minor"])} safe-minor, ${String(counts["major-gated"])} major-gated (no codemod), ${String(counts["peer-conflict"])} peer-conflict/deprecated`,
+    );
+  }
+
   if (plan.architectureInsights && plan.architectureInsights.length > 0) {
     lines.push("");
     lines.push("Architecture Insights:");
@@ -1231,6 +1339,19 @@ export function renderUpgradePlanMarkdown(plan: UpgradePlan): string {
     if (mb.browserOnlyDynamicFiles.length > 0) {
       md.push(
         `- **Browser-only libs (\`next/dynamic\`):** ${mb.browserOnlyDynamicFiles.map((f) => `\`${f}\``).join(", ")}`,
+      );
+    }
+    md.push("");
+  }
+
+  if (plan.dependencyAudit && plan.dependencyAudit.length > 0) {
+    md.push(`## Dependency Upgrade Audit (${String(plan.dependencyAudit.length)})`);
+    md.push("");
+    md.push("| Package | Current | Target | Tier | Reason |");
+    md.push("|---------|---------|--------|------|--------|");
+    for (const dep of plan.dependencyAudit) {
+      md.push(
+        `| \`${dep.name}\` | \`${dep.current}\` | \`${dep.target}\` | \`${dep.tier}\` | ${dep.reason.replace(/\|/g, "\\|")} |`,
       );
     }
     md.push("");

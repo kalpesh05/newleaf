@@ -2981,4 +2981,121 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("v65 Milestone A: classifies dependencies into pack-backed, safe-minor, major-gated, and peer-conflict and gates unbacked majors when safeMajorsOnly=true", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v65-mA-"));
+    try {
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "mA-fixture",
+            version: "1.0.0",
+            dependencies: {
+              react: "18.2.0",
+              "react-dom": "18.2.0",
+              lodash: "4.17.20",
+              "legacy-widget": "1.0.0",
+            },
+            devDependencies: {
+              eslint: "6.8.0",
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify(
+          {
+            name: "mA-fixture",
+            lockfileVersion: 3,
+            packages: {
+              "": {
+                name: "mA-fixture",
+                version: "1.0.0",
+                dependencies: {
+                  react: "18.2.0",
+                  "react-dom": "18.2.0",
+                  lodash: "4.17.20",
+                  "legacy-widget": "1.0.0",
+                },
+                devDependencies: { eslint: "6.8.0" },
+              },
+              "node_modules/react": { version: "18.2.0" },
+              "node_modules/react-dom": { version: "18.2.0" },
+              "node_modules/lodash": { version: "4.17.20" },
+              "node_modules/legacy-widget": {
+                version: "1.0.0",
+                peerDependencies: { react: "^17.0.0 || ^18.0.0" },
+              },
+              "node_modules/eslint": { version: "6.8.0", dev: true },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+
+      const plan = await runPlan({
+        projectRoot: dir,
+        targets: ["react@19"],
+        all: true,
+        safeMajorsOnly: true,
+        packDirs: [PACKS_DIR],
+        scanOptions: {
+          registryClient: {
+            getPackageSummary: (name) => {
+              const table: Record<string, { latest: string; peers?: Record<string, string> }> = {
+                react: { latest: "19.0.0" },
+                "react-dom": { latest: "19.0.0" },
+                lodash: { latest: "4.17.21" },
+                "legacy-widget": { latest: "1.1.0", peers: { react: "^17.0.0 || ^18.0.0" } },
+                eslint: { latest: "9.0.0" },
+              };
+              const entry = table[name];
+              if (!entry) return Promise.resolve(undefined);
+              return Promise.resolve({
+                name,
+                latest: entry.latest,
+                latestPublishedAt: "2026-10-01T00:00:00Z",
+                hasProvenance: true,
+                installScripts: [],
+                maintainersChanged: false,
+                ...(entry.peers ? { peers: entry.peers } : {}),
+              });
+            },
+          },
+          osvClient: OFFLINE_MOCKS.osvClient,
+          eolClient: OFFLINE_MOCKS.eolClient,
+        },
+        now: FIXED_NOW,
+      });
+
+      const byName = new Map((plan.dependencyAudit ?? []).map((d) => [d.name, d]));
+      expect(byName.get("react-dom")?.tier).toBe("pack-backed");
+      expect(byName.get("lodash")?.tier).toBe("safe-minor");
+      expect(byName.get("eslint")?.tier).toBe("major-gated");
+      expect(byName.get("legacy-widget")?.tier).toBe("peer-conflict");
+
+      // Unbacked major (eslint) must be gated out of steps when safeMajorsOnly=true
+      expect(plan.steps.some((s) => s.dependencyChanges.some((d) => d.name === "eslint"))).toBe(
+        false,
+      );
+      expect(plan.warnings.some((w) => w.includes("Gated unbacked major upgrade eslint"))).toBe(
+        true,
+      );
+
+      const planMd = await readFile(join(dir, ".newleaf", "plan.md"), "utf8");
+      expect(planMd).toContain("## Dependency Upgrade Audit");
+      expect(planMd).toContain("`major-gated`");
+      expect(planMd).toContain("`peer-conflict`");
+
+      const term = renderPlanTerminal(plan);
+      expect(term).toContain("Dependency Upgrade Audit:");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

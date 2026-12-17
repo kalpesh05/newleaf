@@ -37,7 +37,7 @@ import {
   type LlmProvider,
 } from "newleaf-core";
 
-export const CLI_VERSION = "0.0.64";
+export const CLI_VERSION = "0.0.65";
 
 export function createProgram(): Command {
   const program = new Command();
@@ -203,6 +203,11 @@ export function createProgram(): Command {
     .option("--dir <path>", "Target project directory", ".")
     .option("--target <id>", "Specific upgrade or migration pack target")
     .option("--all", "Plan upgrades for all outdated packages", false)
+    .option(
+      "--safe-majors",
+      "Gate unbacked cross-major upgrades out of --all steps (only schedule safe-minor and pack-backed)",
+      false,
+    )
     .option("--suggest", "Suggest possible upgrade and migration paths", false)
     .option("--offline", "Use cached data only without network requests", false)
     .option("--no-write", "Do not write .newleaf/plan.json")
@@ -213,6 +218,7 @@ export function createProgram(): Command {
           dir: string;
           target?: string;
           all: boolean;
+          safeMajors: boolean;
           suggest: boolean;
           offline: boolean;
           write: boolean;
@@ -250,6 +256,7 @@ export function createProgram(): Command {
             projectRoot,
             targets: allTargets,
             all: opts.all,
+            safeMajorsOnly: opts.safeMajors,
             scanOptions: {
               offline: opts.offline,
               ...(onProgress !== undefined ? { onProgress } : {}),

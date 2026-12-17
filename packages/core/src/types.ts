@@ -94,6 +94,14 @@ export interface UpgradeStep {
   refactorTargets?: RefactorTarget[];
 }
 
+export interface DependencyAuditItem {
+  name: string;
+  current: string;
+  target: string;
+  tier: "pack-backed" | "safe-minor" | "major-gated" | "peer-conflict";
+  reason: string;
+}
+
 export interface UpgradePlan {
   createdAt: string;
   targets: string[];
@@ -103,6 +111,7 @@ export interface UpgradePlan {
   tsReadiness?: TsReadinessSummary;
   migrationBreakages?: MigrationBreakageSummary;
   preExistingIssues?: SourceSyntaxIssue[];
+  dependencyAudit?: DependencyAuditItem[];
 }
 
 export interface VerifyFailure {
