@@ -1109,6 +1109,70 @@ function enhanceTypeScriptSource(source, relPath) {
   }
   reconcileFunctionArity(sf);
 
+  // 3d-bis. Normalize lowercase HTML attributes on intrinsic JSX elements (class -> className, srcset -> srcSet, contenteditable -> contentEditable, etc.)
+  if (hasJsx) {
+    const HTML_TO_JSX_ATTRS = {
+      class: "className",
+      for: "htmlFor",
+      srcset: "srcSet",
+      contenteditable: "contentEditable",
+      tabindex: "tabIndex",
+      readonly: "readOnly",
+      maxlength: "maxLength",
+      colspan: "colSpan",
+      rowspan: "rowSpan",
+      crossorigin: "crossOrigin",
+      frameborder: "frameBorder",
+      allowfullscreen: "allowFullScreen",
+      autocomplete: "autoComplete",
+      autofocus: "autoFocus",
+      spellcheck: "spellCheck",
+      novalidate: "noValidate",
+      cellpadding: "cellPadding",
+      cellspacing: "cellSpacing",
+      enctype: "encType",
+      usemap: "useMap",
+    };
+    function normalizeHtmlJsxAttrs(node) {
+      if (
+        ts.isJsxAttribute(node) &&
+        ts.isIdentifier(node.name) &&
+        node.parent &&
+        ts.isJsxAttributes(node.parent) &&
+        node.parent.parent &&
+        (ts.isJsxOpeningElement(node.parent.parent) ||
+          ts.isJsxSelfClosingElement(node.parent.parent)) &&
+        ts.isIdentifier(node.parent.parent.tagName) &&
+        /^[a-z]/.test(node.parent.parent.tagName.text)
+      ) {
+        const jsxName = HTML_TO_JSX_ATTRS[node.name.text];
+        if (jsxName) {
+          const start = node.name.getStart(sf);
+          const end = node.name.getEnd();
+          if (!edits.some((e) => start < e.end && end > e.start)) {
+            edits.push({ start, end, replacement: jsxName });
+          }
+        }
+        // Valueless `href` on <a>/<area>/<link> or `alt` on <img>/<area>/<input> evaluates to boolean `true` in JSX,
+        // causing TS2322 and crashing @next/next/no-html-link-for-pages.
+        const tag = node.parent.parent.tagName.text;
+        const attr = node.name.text;
+        if (
+          node.initializer === undefined &&
+          ((attr === "href" && (tag === "a" || tag === "area" || tag === "link")) ||
+            (attr === "alt" && (tag === "img" || tag === "area" || tag === "input")))
+        ) {
+          const pos = node.name.getEnd();
+          if (!edits.some((e) => pos >= e.start && pos <= e.end)) {
+            edits.push({ start: pos, end: pos, replacement: '=""' });
+          }
+        }
+      }
+      ts.forEachChild(node, normalizeHtmlJsxAttrs);
+    }
+    normalizeHtmlJsxAttrs(sf);
+  }
+
   // 3e. Declare undeclared value identifiers (legacy JS implicit globals like `userCurrency`) so TS2304 doesn't fail strict builds
   const STANDARD_GLOBALS = new Set([
     "undefined", "null", "true", "false", "NaN", "Infinity", "globalThis", "window", "self",

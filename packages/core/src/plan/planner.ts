@@ -1066,6 +1066,43 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
       });
     }
 
+    // Ensure eslint-plugin-import >= 2.31.0 when using eslint-config-next@15.x with eslint@8.x
+    // (legacy lockfiles/node_modules often hoist eslint-plugin-import@2.20.x, which crashes on eslint/lib/util/glob-util)
+    let detectedImportPluginVersion: string | undefined;
+    const lockImportPlugin = scan.dependencies.find((d) => d.name === "eslint-plugin-import");
+    if (lockImportPlugin) {
+      detectedImportPluginVersion = lockImportPlugin.current;
+    } else {
+      try {
+        const nmImportRaw = await readFile(
+          join(root, "node_modules", "eslint-plugin-import", "package.json"),
+          "utf8",
+        );
+        const nmImport = JSON.parse(nmImportRaw) as { version?: string };
+        if (nmImport.version) detectedImportPluginVersion = nmImport.version;
+      } catch {
+        // node_modules/eslint-plugin-import not present
+      }
+    }
+    const importPluginCoerced = detectedImportPluginVersion
+      ? semver.coerce(detectedImportPluginVersion)
+      : null;
+    if (
+      (eslintCoerced && semver.major(eslintCoerced) < 8) ||
+      (importPluginCoerced && semver.lt(importPluginCoerced, "2.31.0"))
+    ) {
+      const foundationStep = steps[0];
+      if (!foundationStep.dependencyChanges.some((d) => d.name === "eslint-plugin-import")) {
+        foundationStep.dependencyChanges.push({
+          name: "eslint-plugin-import",
+          to: "^2.31.0",
+          action: "add",
+          section: "devDependencies",
+        });
+        targetPeerVersions.set("eslint-plugin-import", "^2.31.0");
+      }
+    }
+
     const legacyEslintConfigs = [".eslintrc", ".eslintrc.js", ".eslintrc.json", ".eslintrc.yml"];
     const foundLegacyConfigs = legacyEslintConfigs.filter((f) => existsSync(join(root, f)));
     if (foundLegacyConfigs.length > 0) {

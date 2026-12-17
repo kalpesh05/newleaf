@@ -122,6 +122,25 @@ if (pkg && typeof pkg === "object") {
     }
     changed = true;
   }
+  const existingImportPlugin = String(
+    devDeps["eslint-plugin-import"] ?? deps["eslint-plugin-import"] ?? "",
+  );
+  const importPluginMatch = /(\d+)\.(\d+)/.exec(existingImportPlugin);
+  const importPluginTooOld =
+    !existingImportPlugin ||
+    (importPluginMatch &&
+      (Number(importPluginMatch[1]) < 2 ||
+        (Number(importPluginMatch[1]) === 2 && Number(importPluginMatch[2]) < 31)));
+  if ((devDeps["eslint-config-next"] || deps["eslint-config-next"]) && importPluginTooOld) {
+    if (deps["eslint-plugin-import"]) {
+      deps["eslint-plugin-import"] = "^2.31.0";
+      pkg.dependencies = deps;
+    } else {
+      devDeps["eslint-plugin-import"] = "^2.31.0";
+      pkg.devDependencies = devDeps;
+    }
+    changed = true;
+  }
   if (deps["react-scripts"]) {
     delete deps["react-scripts"];
     changed = true;

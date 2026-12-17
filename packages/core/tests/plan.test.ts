@@ -3436,4 +3436,115 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("upgrades stale eslint-plugin-import@^2.31.0 in planner and phase1 when eslint-config-next is used", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-import-plugin-"));
+    const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "stale-import-plugin",
+            version: "1.0.0",
+            dependencies: { react: "^18.2.0", "react-dom": "^18.2.0" },
+            devDependencies: { eslint: "^8.57.1", "eslint-config-next": "^15.5.0" },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify(
+          {
+            name: "stale-import-plugin",
+            version: "1.0.0",
+            lockfileVersion: 3,
+            packages: {
+              "": { dependencies: { react: "^18.2.0" } },
+              "node_modules/eslint-plugin-import": { version: "2.20.1" },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(join(dir, "src", "index.js"), "console.log('hi');\n");
+
+      const plan = await runPlan({
+        projectRoot: dir,
+        targets: ["nextjs"],
+        packDirs: [PACKS_DIR],
+        scanOptions: {
+          offline: true,
+          registryClient: { getPackageSummary: () => Promise.resolve(undefined) },
+          osvClient: { queryBatch: () => Promise.resolve(new Map()) },
+          eolClient: { getNodeCycles: () => Promise.resolve([]) },
+        },
+        writePlan: false,
+      });
+
+      const s1Deps = plan.steps[0]?.dependencyChanges ?? [];
+      expect(s1Deps).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: "eslint-plugin-import",
+            to: "^2.31.0",
+            action: "add",
+          }),
+        ]),
+      );
+
+      expect((await runCommand("node", [phase1, dir], { cwd: dir })).exitCode).toBe(0);
+      const updatedPkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as {
+        devDependencies?: Record<string, string>;
+      };
+      expect(updatedPkg.devDependencies?.["eslint-plugin-import"]).toBe("^2.31.0");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("normalizes lowercase HTML attributes on intrinsic JSX elements without touching custom components", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-html-jsx-attrs-"));
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "src", "About.jsx"),
+        [
+          'import React from "react";',
+          "const CustomWidget = (props) => <div {...props} />;",
+          "export default function About() {",
+          "  const note = 'class=\"ignored\" srcset=\"ignored\"';",
+          "  return (",
+          '    <div class="box" tabindex="0">',
+          '      <label for="email">Email</label>',
+          '      <span contenteditable="false">{note}</span>',
+          '      <img srcset="a.png 1x, b.png 2x" src="a.png" alt />',
+          '      <a href target="_self">Retry</a>',
+          '      <CustomWidget class="keep-prop" />',
+          "    </div>",
+          "  );",
+          "}",
+        ].join("\n"),
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const tsx = await readFile(join(dir, "src", "About.tsx"), "utf8");
+      expect(tsx).toContain('<div className="box" tabIndex="0">');
+      expect(tsx).toContain('<label htmlFor="email">Email</label>');
+      expect(tsx).toContain('<span contentEditable="false">{note}</span>');
+      expect(tsx).toContain('<img srcSet="a.png 1x, b.png 2x" src="a.png" alt="" />');
+      expect(tsx).toContain('<a href="" target="_self">Retry</a>');
+      expect(tsx).toContain('<CustomWidget class="keep-prop" />');
+      expect(tsx).toContain(`const note = 'class="ignored" srcset="ignored"';`);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
