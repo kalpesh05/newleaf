@@ -966,12 +966,9 @@ function enhanceTypeScriptSource(source, relPath) {
     out = out.replace(/^\n+/, "").replace(/\n{3,}/g, "\n\n");
   }
 
-  // Normalize react-toastify autoClose: true -> 5000 and position literals -> as const
+  // Normalize react-toastify autoClose: true -> 5000 (both config objects and inline toast.* calls) and position literals -> as const
   if (/react-toastify/.test(out)) {
-    out = out.replace(
-      /(\b(?:toastConfig|toastOptions)\b[\s\S]{0,200}?)\bautoClose\s*:\s*true\b/g,
-      "$1autoClose: 5000",
-    );
+    out = out.replace(/\bautoClose\s*:\s*true\b/g, "autoClose: 5000");
     out = out.replace(
       /(\b(?:toastConfig|toastOptions)\b[\s\S]{0,200}?\bposition\s*:\s*["'](?:top-left|top-right|top-center|bottom-left|bottom-right|bottom-center)["'])(?!\s+as\s+const)/g,
       "$1 as const",

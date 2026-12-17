@@ -2756,7 +2756,10 @@ describe("planner", () => {
         [
           'import { toast } from "react-toastify";',
           'const toastConfig = { position: "top-right", autoClose: true, closeButton: false };',
-          "export const notify = (msg) => toast.error(msg, toastConfig);",
+          "export const notify = (msg) => {",
+          '  toast.error("Inline", { position: "bottom-left", autoClose: true, closeButton: false });',
+          "  return toast.error(msg, toastConfig);",
+          "};",
         ].join("\n"),
       );
 
@@ -2771,6 +2774,7 @@ describe("planner", () => {
 
       const notifyTs = await readFile(join(dir, "src", "notify.ts"), "utf8");
       expect(notifyTs).toContain("autoClose: 5000");
+      expect(notifyTs).not.toContain("autoClose: true");
       expect(notifyTs).toContain('position: "top-right" as const');
 
       const okSmoke = await runRouteSmokeCheck({
