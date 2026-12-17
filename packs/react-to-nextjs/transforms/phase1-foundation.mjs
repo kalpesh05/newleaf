@@ -161,7 +161,25 @@ const hasNextConfig =
   (await exists(join(projectRoot, "next.config.mjs"))) ||
   (await exists(join(projectRoot, "next.config.ts"))) ||
   (await exists(join(projectRoot, "next.config.js")));
-const proxyTarget = typeof pkg?.proxy === "string" ? pkg.proxy.trim() : "";
+let proxyTarget = typeof pkg?.proxy === "string" ? pkg.proxy.trim() : "";
+if (!proxyTarget) {
+  for (const srvCandidate of ["server.js", "server.ts", "src/setupProxy.js", "src/setupProxy.ts"]) {
+    const srvPath = join(projectRoot, srvCandidate);
+    if (!(await exists(srvPath))) continue;
+    const srvSrc = await readFile(srvPath, "utf8");
+    const m =
+      /\b(?:createProxyMiddleware|proxy)\s*\(\s*(?:["'][^"']+["']\s*,\s*)?\{[\s\S]{0,250}?\btarget\s*:\s*["'](https?:\/\/[^"']+)["']/.exec(
+        srvSrc,
+      ) ||
+      /\bapp\.use\(\s*["']\/api[^"']*["']\s*,\s*\{[\s\S]{0,250}?\btarget\s*:\s*["'](https?:\/\/[^"']+)["']/.exec(
+        srvSrc,
+      );
+    if (m?.[1]) {
+      proxyTarget = m[1].trim();
+      break;
+    }
+  }
+}
 const hasApiProxy =
   Boolean(proxyTarget) || detectedEnvKeys.has("API_HOST") || detectedEnvKeys.has("BACKEND_URL");
 const BARREL_OPTIMIZE_PACKAGES = [

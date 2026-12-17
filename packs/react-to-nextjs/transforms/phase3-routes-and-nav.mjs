@@ -749,10 +749,45 @@ if (!(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
   }
 }
 
-// Scaffold Next.js middleware stub if auth guards/redirects are detected
+// Scaffold Next.js middleware stub if auth guards/redirects or protected routes are detected
 const detectedGuards = [];
 let detectedLoginRoute = "/login";
 let detectedCookieName = "";
+const marketingPublicPrefixes = [];
+let planHasProtectedRoutes = false;
+
+const planJsonPath = join(projectRoot, ".newleaf", "plan.json");
+if (await exists(planJsonPath)) {
+  try {
+    const planData = JSON.parse(await readFile(planJsonPath, "utf8"));
+    const am = planData?.migrationBreakages?.authAndMiddleware;
+    if (am) {
+      if (Array.isArray(am.protectedRoutes) && am.protectedRoutes.length > 0) {
+        planHasProtectedRoutes = true;
+      }
+      if (Array.isArray(am.loginRedirects) && am.loginRedirects[0]?.startsWith("/")) {
+        detectedLoginRoute = am.loginRedirects[0];
+      }
+      if (Array.isArray(am.authStorageKeys) && am.authStorageKeys.length > 0) {
+        detectedCookieName = am.authStorageKeys[0];
+      }
+    }
+    const groups = planData?.migrationBreakages?.routeGroups;
+    if (Array.isArray(groups)) {
+      const mkt = groups.find((g) => g.group === "(marketing)");
+      if (mkt && Array.isArray(mkt.routes)) {
+        for (const r of mkt.routes) {
+          if (typeof r === "string" && r.startsWith("/") && r !== "/" && !r.includes(":")) {
+            marketingPublicPrefixes.push(r.replace(/\/\*$/, ""));
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore invalid plan.json
+  }
+}
+
 for (const file of files) {
   const src = await readFile(file, "utf8");
   if (/\b(?:PrivateRoute|ProtectedRoute|AuthRoute|RequireAuth)\b/.test(src)) {
@@ -810,14 +845,28 @@ if (remainingRouterFiles === 0) {
     }
   }
 }
-if (detectedGuards.length > 0 && !(await exists(mwTs)) && !(await exists(mwJs))) {
+if ((detectedGuards.length > 0 || planHasProtectedRoutes) && !(await exists(mwTs)) && !(await exists(mwJs))) {
   const mwExt = isTs ? "ts" : "js";
   const reqType = isTs ? ": NextRequest" : "";
   const typeImport = isTs ? `import type { NextRequest } from "next/server";\n` : "";
   const cookieHint = detectedCookieName || "connect.sid";
+  const publicPrefixes = [
+    ...new Set([
+      detectedLoginRoute,
+      "/signup",
+      "/forgot",
+      "/resetpassword",
+      "/sso",
+      "/auth",
+      "/api",
+      "/_next",
+      "/favicon.ico",
+      ...marketingPublicPrefixes.slice(0, 100),
+    ]),
+  ];
   await writeFile(
     join(projectRoot, `middleware.${mwExt}`),
-    `import { NextResponse } from "next/server";\n${typeImport}\n// Auth guards detected in: ${detectedGuards.slice(0, 5).join(", ")}\nconst LOGIN_ROUTE = ${JSON.stringify(detectedLoginRoute)};\nconst PUBLIC_PREFIXES = [LOGIN_ROUTE, "/signup", "/forgot", "/resetpassword", "/sso", "/auth", "/api", "/_next", "/favicon.ico"];\n\n// To enforce server-side redirects before client bundles load, set AUTH_COOKIE_NAME=${cookieHint} in .env.local\nexport function middleware(request${reqType}) {\n  const cookieName = process.env.AUTH_COOKIE_NAME;\n  if (!cookieName) {\n    return NextResponse.next();\n  }\n  const { pathname } = request.nextUrl;\n  if (PUBLIC_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(\`\${prefix}/\`))) {\n    return NextResponse.next();\n  }\n  if (!request.cookies.get(cookieName)?.value) {\n    const loginUrl = request.nextUrl.clone();\n    loginUrl.pathname = LOGIN_ROUTE;\n    loginUrl.searchParams.set("next", pathname);\n    return NextResponse.redirect(loginUrl);\n  }\n  return NextResponse.next();\n}\n\nexport const config = {\n  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],\n};\n`,
+    `import { NextResponse } from "next/server";\n${typeImport}\n// Auth guards detected in: ${detectedGuards.slice(0, 5).join(", ") || "plan.authAndMiddleware"}\nconst LOGIN_ROUTE = ${JSON.stringify(detectedLoginRoute)};\nconst PUBLIC_PREFIXES = ${JSON.stringify(publicPrefixes)};\n\n// To enforce server-side redirects before client bundles load, set AUTH_COOKIE_NAME=${cookieHint} in .env.local\nexport function middleware(request${reqType}) {\n  const cookieName = process.env.AUTH_COOKIE_NAME;\n  if (!cookieName) {\n    return NextResponse.next();\n  }\n  const { pathname } = request.nextUrl;\n  if (pathname === "/" || PUBLIC_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(\`\${prefix}/\`))) {\n    return NextResponse.next();\n  }\n  if (!request.cookies.get(cookieName)?.value) {\n    const loginUrl = request.nextUrl.clone();\n    loginUrl.pathname = LOGIN_ROUTE;\n    loginUrl.searchParams.set("next", pathname);\n    return NextResponse.redirect(loginUrl);\n  }\n  return NextResponse.next();\n}\n\nexport const config = {\n  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],\n};\n`,
     "utf8",
   );
 }

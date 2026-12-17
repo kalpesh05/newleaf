@@ -234,6 +234,22 @@ function transformClientAndEnv(source, relPath = "", externalGlobals = []) {
     '$1typeof window !== "undefined" && window.location.$2(',
   );
 
+  // Guard Redux DevTools globals for SSR-safe store initialization
+  out = out.replace(
+    /(?<!typeof\s+window\s*!==\s*["']undefined["']\s*(?:&&|\?)\s*)\bwindow\.(__REDUX_DEVTOOLS_EXTENSION__(?:_COMPOSE__)?)\b/g,
+    '(typeof window !== "undefined" ? window.$1 : undefined)',
+  );
+
+  // Guard read-only document.cookie and window.innerWidth/innerHeight expressions for SSR safety
+  out = out.replace(
+    /(?<!typeof\s+document\s*!==\s*["']undefined["']\s*\?\s*)\bdocument\.cookie\b(?!\s*=[^=])/g,
+    '(typeof document !== "undefined" ? document.cookie : "")',
+  );
+  out = out.replace(
+    /(?<!typeof\s+window\s*!==\s*["']undefined["']\s*\?\s*)\bwindow\.(innerWidth|innerHeight)\b(?!\s*=[^=])/g,
+    '(typeof window !== "undefined" ? window.$1 : 0)',
+  );
+
   // react-joyride v3 uses named { Joyride } export instead of default export
   out = out.replace(
     /import\s+([A-Za-z0-9_]+)\s*,\s*\{([^}]+)\}\s+from\s+["']react-joyride["'];?/g,

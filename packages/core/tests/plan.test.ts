@@ -2635,4 +2635,95 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("v57 Milestone 3: extracts server.js proxy target into api route, guards Redux/DOM SSR globals, and scopes middleware.ts from plan.json", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v57-m3-"));
+    const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    const phase3 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs");
+    try {
+      await mkdir(join(dir, ".newleaf"), { recursive: true });
+      await mkdir(join(dir, "src", "store"), { recursive: true });
+      await mkdir(join(dir, "src", "pages"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "m3-fixture",
+            version: "1.0.0",
+            dependencies: { react: "18.2.0", "react-dom": "18.2.0", "react-router-dom": "6.20.0" },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(
+        join(dir, "server.js"),
+        [
+          'const express = require("express");',
+          'const { createProxyMiddleware } = require("http-proxy-middleware");',
+          "const app = express();",
+          'app.use("/api", createProxyMiddleware({ target: "https://api.example.com", changeOrigin: true }));',
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "store", "index.js"),
+        [
+          "export const devtools = window.__REDUX_DEVTOOLS_EXTENSION__;",
+          "export const ck = document.cookie;",
+          "export const vw = window.innerWidth;",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "pages", "Dashboard.jsx"),
+        "export default function Dashboard() { return <div>Dashboard</div>; }\n",
+      );
+      await writeFile(
+        join(dir, "src", "App.jsx"),
+        'import { Routes, Route } from "react-router-dom";\nimport Dashboard from "./pages/Dashboard";\nexport default function App() { return <Routes><Route path="/dashboard" element={<Dashboard />} /></Routes>; }\n',
+      );
+      await writeFile(
+        join(dir, ".newleaf", "plan.json"),
+        JSON.stringify(
+          {
+            migrationBreakages: {
+              routeGroups: [
+                { group: "(marketing)", routes: ["/", "/pricing"] },
+                { group: "(app)", routes: ["/dashboard"] },
+              ],
+              authAndMiddleware: {
+                protectedRoutes: ["/dashboard"],
+                authStorageKeys: ["auth_token"],
+                loginRedirects: ["/signin"],
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase1, dir], { cwd: dir, env })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase3, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const apiRoute = await readFile(join(dir, "app", "api", "[...path]", "route.ts"), "utf8");
+      expect(apiRoute).toContain('const FALLBACK_TARGET = "https://api.example.com";');
+
+      const storeTs = await readFile(join(dir, "src", "store", "index.ts"), "utf8");
+      expect(storeTs).toContain(
+        '(typeof window !== "undefined" ? window.__REDUX_DEVTOOLS_EXTENSION__ : undefined)',
+      );
+      expect(storeTs).toContain('(typeof document !== "undefined" ? document.cookie : "")');
+      expect(storeTs).toContain('(typeof window !== "undefined" ? window.innerWidth : 0)');
+
+      const mwTs = await readFile(join(dir, "middleware.ts"), "utf8");
+      expect(mwTs).toContain('const LOGIN_ROUTE = "/signin";');
+      expect(mwTs).toContain('"/pricing"');
+      expect(mwTs).toContain("AUTH_COOKIE_NAME=auth_token");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
