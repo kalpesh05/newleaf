@@ -14,6 +14,7 @@ import { runScan, type RunScanOptions } from "../scan/scan.js";
 import { scanSourceSyntaxIssues } from "../scan/syntax-preflight.js";
 import {
   SeveritySchema,
+  type DependencyChange,
   type RefactorTarget,
   type ScanResult,
   type UpgradePlan,
@@ -51,6 +52,8 @@ export const UpgradeStepSchema = z.object({
     z.object({
       name: z.string().min(1),
       to: z.string().min(1),
+      action: z.enum(["add", "update", "remove"]).optional(),
+      section: z.enum(["dependencies", "devDependencies"]).optional(),
     }),
   ),
   transforms: z.array(
@@ -303,9 +306,9 @@ function findPackChain(
 function evaluatePackBlockers(
   pack: LoadedPack,
   scan: ScanResult,
-): { blockers: string[]; dependencyChanges: { name: string; to: string }[] } {
+): { blockers: string[]; dependencyChanges: DependencyChange[] } {
   const blockers: string[] = [];
-  const dependencyChanges: { name: string; to: string }[] = [...pack.rules.dependencyMoves];
+  const dependencyChanges: DependencyChange[] = [...pack.rules.dependencyMoves];
   const installed = new Map(scan.dependencies.map((d) => [d.name, d]));
 
   for (const inc of pack.rules.incompatible) {
@@ -328,7 +331,12 @@ function evaluatePackBlockers(
     if (comp.onlyIf === "javascript" && scan.project.language === "ts") continue;
 
     const dep = installed.get(comp.name);
-    if (!dep) continue;
+    if (!dep) {
+      if (pack.manifest.kind === "migration" && comp.to) {
+        dependencyChanges.push({ name: comp.name, to: comp.to, action: "add" });
+      }
+      continue;
+    }
 
     if (comp.to) {
       dependencyChanges.push({ name: comp.name, to: comp.to });

@@ -29,6 +29,59 @@ import { loadApplyState, saveApplyState, type StepProgress } from "./state.js";
 import { applyRefactorTargets } from "./component-splitter.js";
 import { runRefactorGate, runTransform, updatePackageJsonDeps } from "./transforms.js";
 
+const RUNTIME_VERIFIERS_REQUIRING_INSTALL = new Set(["build", "typecheck", "lint"]);
+const SKIP_INSTALL_REASON = "--skip-install: node_modules not reconciled with package.json";
+
+async function readPackageDepsSnapshot(projectRoot: string): Promise<string> {
+  try {
+    const raw = await readFile(join(projectRoot, "package.json"), "utf8");
+    const pkg = JSON.parse(raw) as Record<string, unknown>;
+    return JSON.stringify({
+      dependencies: pkg.dependencies ?? null,
+      devDependencies: pkg.devDependencies ?? null,
+      peerDependencies: pkg.peerDependencies ?? null,
+      optionalDependencies: pkg.optionalDependencies ?? null,
+    });
+  } catch {
+    return "";
+  }
+}
+
+async function runInstallForStep(
+  root: string,
+  context: { packageManager: "npm" | "yarn" | "pnpm" },
+  config: NewLeafConfig,
+  stepId: string,
+  logger?: Logger,
+): Promise<void> {
+  const installArgs = ["install", ...(config.install.ignoreScripts ? ["--ignore-scripts"] : [])];
+  const installRes = await runCommand(context.packageManager, installArgs, {
+    cwd: root,
+    ...(logger !== undefined ? { logger } : {}),
+    throwOnNonZero: false,
+  });
+  if (installRes.exitCode !== 0) {
+    const combined = `${installRes.stderr}\n${installRes.stdout}`.trim();
+    const peerCheck = parsePeerConflictError(combined);
+    if (peerCheck.isPeerConflict) {
+      throw new NewLeafError({
+        code: "E_PEER_CONFLICT",
+        message: `Dependency install failed due to peer conflict in ${stepId}: ${peerCheck.summary ?? "ERESOLVE"}`,
+        likelyCause:
+          "Upgraded package versions conflict with another dependency's peerDependencies.",
+        nextStep:
+          "Re-run `newleaf plan --all --safe-majors` to gate unbacked major upgrades, or resolve the conflicting peer dependency.",
+      });
+    }
+    throw new NewLeafError({
+      code: "E_COMMAND_FAILED",
+      message: `${context.packageManager} install failed in ${stepId} (exit ${String(installRes.exitCode)})`,
+      likelyCause: combined.slice(0, 400) || "Package installation failed.",
+      nextStep: "Inspect package.json dependencies and retry.",
+    });
+  }
+}
+
 function slugify(input: string): string {
   return input
     .toLowerCase()
@@ -253,10 +306,17 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
   }
 
   const currentBranch = await getCurrentBranch(root, options.logger);
+  const initialDepsSnapshot = await readPackageDepsSnapshot(root);
   const baseline = await runVerifiers({
     project: context,
     stepId: `${step.id}-baseline`,
     config: config.verify,
+    ...(options.skipInstall && step.dependencyChanges.length > 0
+      ? {
+          skipVerifiers: RUNTIME_VERIFIERS_REQUIRING_INSTALL,
+          skipReason: SKIP_INSTALL_REASON,
+        }
+      : {}),
     ...(options.logger !== undefined ? { logger: options.logger } : {}),
   });
 
@@ -288,35 +348,7 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
   if (!progress.completedActions.includes("deps")) {
     await updatePackageJsonDeps(root, step.dependencyChanges);
     if (!options.skipInstall && step.dependencyChanges.length > 0) {
-      const installArgs = [
-        "install",
-        ...(config.install.ignoreScripts ? ["--ignore-scripts"] : []),
-      ];
-      const installRes = await runCommand(context.packageManager, installArgs, {
-        cwd: root,
-        ...(options.logger !== undefined ? { logger: options.logger } : {}),
-        throwOnNonZero: false,
-      });
-      if (installRes.exitCode !== 0) {
-        const combined = `${installRes.stderr}\n${installRes.stdout}`.trim();
-        const peerCheck = parsePeerConflictError(combined);
-        if (peerCheck.isPeerConflict) {
-          throw new NewLeafError({
-            code: "E_PEER_CONFLICT",
-            message: `Dependency install failed due to peer conflict in ${step.id}: ${peerCheck.summary ?? "ERESOLVE"}`,
-            likelyCause:
-              "Upgraded package versions conflict with another dependency's peerDependencies.",
-            nextStep:
-              "Re-run `newleaf plan --all --safe-majors` to gate unbacked major upgrades, or resolve the conflicting peer dependency.",
-          });
-        }
-        throw new NewLeafError({
-          code: "E_COMMAND_FAILED",
-          message: `${context.packageManager} install failed in ${step.id} (exit ${String(installRes.exitCode)})`,
-          likelyCause: combined.slice(0, 400) || "Package installation failed.",
-          nextStep: "Inspect package.json dependencies and retry.",
-        });
-      }
+      await runInstallForStep(root, context, config, step.id, options.logger);
     }
     const sha = await commitAll(root, `newleaf(${step.id}): bump dependencies`, options.logger);
     if (sha) progress.commits.push(sha);
@@ -324,6 +356,7 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
     await saveApplyState(root, state);
   }
 
+  const preTransformDepsSnapshot = await readPackageDepsSnapshot(root);
   const transformEnv = buildTransformEnv(options.safeguard, options.ts);
   for (const transform of step.transforms) {
     const actionKey = `transform:${transform.id}`;
@@ -344,6 +377,28 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
     );
     if (sha) progress.commits.push(sha);
     progress.completedActions.push(actionKey);
+    await saveApplyState(root, state);
+  }
+
+  const postTransformDepsSnapshot = await readPackageDepsSnapshot(root);
+  const depsChangedDuringTransforms =
+    preTransformDepsSnapshot !== "" &&
+    postTransformDepsSnapshot !== "" &&
+    preTransformDepsSnapshot !== postTransformDepsSnapshot;
+
+  if (
+    !options.skipInstall &&
+    depsChangedDuringTransforms &&
+    !progress.completedActions.includes("post-transform-install")
+  ) {
+    await runInstallForStep(root, context, config, step.id, options.logger);
+    const sha = await commitAll(
+      root,
+      `newleaf(${step.id}): install transform dependencies`,
+      options.logger,
+    );
+    if (sha) progress.commits.push(sha);
+    progress.completedActions.push("post-transform-install");
     await saveApplyState(root, state);
   }
 
@@ -381,10 +436,26 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
     await saveApplyState(root, state);
   }
 
+  const finalDepsSnapshot = await readPackageDepsSnapshot(root);
+  const hasUnreconciledDeps = Boolean(
+    options.skipInstall &&
+    (step.dependencyChanges.length > 0 ||
+      (initialDepsSnapshot !== "" &&
+        finalDepsSnapshot !== "" &&
+        initialDepsSnapshot !== finalDepsSnapshot)),
+  );
+  const skipVerifierOptions = hasUnreconciledDeps
+    ? {
+        skipVerifiers: RUNTIME_VERIFIERS_REQUIRING_INSTALL,
+        skipReason: SKIP_INSTALL_REASON,
+      }
+    : {};
+
   let verifyResults: VerifyResult[] = await runVerifiers({
     project: context,
     stepId: step.id,
     config: config.verify,
+    ...skipVerifierOptions,
     ...(options.logger !== undefined ? { logger: options.logger } : {}),
   });
 
@@ -406,6 +477,7 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
         project: context,
         stepId: step.id,
         config: config.verify,
+        ...skipVerifierOptions,
         ...(options.logger !== undefined ? { logger: options.logger } : {}),
       });
       regressions = getRegressions(baseline, verifyResults);

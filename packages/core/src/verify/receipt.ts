@@ -38,15 +38,20 @@ export function buildVerifyReceipt(options: {
   const notVerifiedOrManual: z.infer<typeof VerifyReceiptItemSchema>[] = [];
 
   const latestVerifierStatus = new Map<string, "pass" | "fail" | "skipped">();
+  const latestSkippedReason = new Map<string, string>();
   for (const res of options.stepResults) {
     for (const v of res.verify) {
       latestVerifierStatus.set(v.verifier, v.status);
+      if (v.status === "skipped" && v.failures[0]?.message) {
+        latestSkippedReason.set(v.verifier, v.failures[0].message);
+      }
     }
     for (const u of res.unresolved) {
       notVerifiedOrManual.push({ name: `Step ${res.stepId} unresolved`, detail: u });
     }
   }
 
+  let anyCoreVerifierSkipped = false;
   for (const verifier of ["build", "typecheck", "lint", "test", "smoke"] as const) {
     const status = latestVerifierStatus.get(verifier);
     if (status === "pass") {
@@ -58,6 +63,14 @@ export function buildVerifyReceipt(options: {
       notVerifiedOrManual.push({
         name: verifier,
         detail: `${verifier} failed after final step.`,
+      });
+    } else if (status === "skipped") {
+      if (verifier === "build" || verifier === "typecheck" || verifier === "lint") {
+        anyCoreVerifierSkipped = true;
+      }
+      notVerifiedOrManual.push({
+        name: verifier,
+        detail: latestSkippedReason.get(verifier) ?? `${verifier} was skipped.`,
       });
     } else if (verifier === "test" && options.stepResults.length > 0) {
       notVerifiedOrManual.push({
@@ -102,7 +115,7 @@ export function buildVerifyReceipt(options: {
 
   const overallStatus: VerifyReceipt["overallStatus"] = anyFailed
     ? "fail"
-    : allSucceeded && !smokeFailed
+    : allSucceeded && !smokeFailed && !anyCoreVerifierSkipped
       ? "pass"
       : "partial";
 

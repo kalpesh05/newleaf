@@ -39,7 +39,7 @@
     "packs"
   ],
   "scripts": {
-    "build": "tsup && node -e \"require('node:fs').cpSync('../../packs', 'packs', { recursive: true })\"",
+    "build": "tsup && node -e \"const fs=require('node:fs');fs.rmSync('packs',{recursive:true,force:true});fs.cpSync('../../packs','packs',{recursive:true})\"",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

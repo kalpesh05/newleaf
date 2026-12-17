@@ -84,6 +84,8 @@ export const PackRulesSchema = z
         z.object({
           name: z.string().min(1),
           to: z.string().min(1),
+          action: z.enum(["add", "update", "remove"]).optional(),
+          section: z.enum(["dependencies", "devDependencies"]).optional(),
         }),
       )
       .default([]),

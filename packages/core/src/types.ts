@@ -79,13 +79,20 @@ export interface RefactorTarget {
   suggestedOutputFiles?: string[];
 }
 
+export interface DependencyChange {
+  name: string;
+  to: string;
+  action?: "add" | "update" | "remove" | undefined;
+  section?: "dependencies" | "devDependencies" | undefined;
+}
+
 export interface UpgradeStep {
   id: string;
   title: string;
   packId: string;
   from: string;
   to: string;
-  dependencyChanges: { name: string; to: string }[];
+  dependencyChanges: DependencyChange[];
   transforms: TransformRef[];
   risk: Severity;
   targetRationale: string;

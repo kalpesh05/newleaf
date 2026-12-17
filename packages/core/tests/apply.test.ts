@@ -17,6 +17,8 @@ import {
   runCommand,
   runPlan,
   runRollback,
+  runVerifiers,
+  updatePackageJsonDeps,
   writeVerifyReceipt,
   type EndOfLifeClient,
   type OsvClient,
@@ -394,6 +396,92 @@ describe("apply, repair, resume, and rollback", () => {
       expect(md).toContain("## Not Verified / Manual Review");
       expect(md).toContain("dep:eslint");
       expect(renderVerifyReceiptMarkdown(fullPass)).toContain("**Overall Status:** `pass`");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Milestone 1: updatePackageJsonDeps supports add, update, and remove across sections", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-deps-"));
+    try {
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "deps-test",
+            version: "1.0.0",
+            dependencies: { react: "^17.0.0", "react-scripts": "4.0.3" },
+            devDependencies: { eslint: "^6.8.0" },
+          },
+          null,
+          2,
+        ),
+      );
+
+      const changed = await updatePackageJsonDeps(dir, [
+        { name: "next", to: "^15.0.0", action: "add" },
+        { name: "typescript", to: "^5.7.3", action: "add", section: "devDependencies" },
+        { name: "eslint", to: "^8.57.1" },
+        { name: "react-scripts", to: "*", action: "remove" },
+        { name: "not-installed", to: "^1.0.0" },
+      ]);
+
+      expect(changed).toEqual(["package.json"]);
+      const pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as {
+        dependencies: Record<string, string>;
+        devDependencies: Record<string, string>;
+      };
+      expect(pkg.dependencies.next).toBe("^15.0.0");
+      expect(pkg.dependencies["react-scripts"]).toBeUndefined();
+      expect(pkg.dependencies["not-installed"]).toBeUndefined();
+      expect(pkg.devDependencies.eslint).toBe("^8.57.1");
+      expect(pkg.devDependencies.typescript).toBe("^5.7.3");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Milestone 1: --skip-install skips runtime build/typecheck/lint verifiers and marks receipt partial", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-skip-install-"));
+    try {
+      const skipped = await runVerifiers({
+        project: {
+          root: dir,
+          packageManager: "npm",
+          workspaces: [],
+          nodeVersionSources: [],
+          scripts: { build: "next build", lint: "eslint ." },
+          language: "ts",
+        },
+        stepId: "s1",
+        config: {},
+        skipVerifiers: new Set(["build", "typecheck", "lint"]),
+        skipReason: "--skip-install: node_modules not reconciled with package.json",
+      });
+
+      expect(skipped).toHaveLength(3);
+      expect(skipped.every((v) => v.status === "skipped")).toBe(true);
+      expect(skipped[0]?.failures[0]?.message).toContain("--skip-install");
+
+      const receipt = buildVerifyReceipt({
+        stepResults: [
+          {
+            stepId: "s1",
+            branch: "newleaf/s1",
+            status: "success",
+            commits: [],
+            repairAttempts: 0,
+            unresolved: [],
+            verify: skipped,
+          },
+        ],
+        now: new Date("2026-12-17T00:00:00Z"),
+      });
+
+      expect(receipt.overallStatus).toBe("partial");
+      expect(receipt.notVerifiedOrManual.some((i) => i.name === "build")).toBe(true);
+      expect(receipt.notVerifiedOrManual.some((i) => i.name === "typecheck")).toBe(true);
+      expect(receipt.notVerifiedOrManual.some((i) => i.name === "lint")).toBe(true);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

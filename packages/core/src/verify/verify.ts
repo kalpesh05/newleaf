@@ -49,12 +49,25 @@ export async function runVerifiers(options: {
   project: ProjectContext;
   stepId: string;
   config: NewLeafConfig["verify"];
+  skipVerifiers?: ReadonlySet<string>;
+  skipReason?: string;
   logger?: Logger;
 }): Promise<VerifyResult[]> {
   const commands = resolveVerifiers(options.project, options.config);
   const results: VerifyResult[] = [];
 
   for (const item of commands) {
+    if (options.skipVerifiers?.has(item.verifier)) {
+      results.push({
+        verifier: item.verifier,
+        status: "skipped",
+        durationMs: 0,
+        logPath: "",
+        failures: options.skipReason ? [{ message: options.skipReason }] : [],
+      });
+      continue;
+    }
+
     const parts = item.command.trim().split(/\s+/);
     const cmd = parts[0];
     if (!cmd) continue;

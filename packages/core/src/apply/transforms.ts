@@ -22,29 +22,66 @@ async function exists(filePath: string): Promise<boolean> {
 
 export async function updatePackageJsonDeps(
   projectRoot: string,
-  changes: { name: string; to: string }[],
+  changes: {
+    name: string;
+    to: string;
+    action?: "add" | "update" | "remove" | undefined;
+    section?: "dependencies" | "devDependencies" | undefined;
+  }[],
 ): Promise<string[]> {
   if (changes.length === 0) return [];
   const pkgPath = resolve(projectRoot, "package.json");
   const raw = await readFile(pkgPath, "utf8");
   const pkg = JSON.parse(raw) as Record<string, unknown>;
   let modified = false;
+  const sections = [
+    "dependencies",
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies",
+  ] as const;
 
   for (const change of changes) {
-    for (const section of [
-      "dependencies",
-      "devDependencies",
-      "peerDependencies",
-      "optionalDependencies",
-    ]) {
+    const action = change.action ?? "update";
+    if (action === "remove") {
+      for (const section of sections) {
+        const record = pkg[section];
+        if (record && typeof record === "object" && !Array.isArray(record)) {
+          const deps = record as Record<string, string>;
+          if (change.name in deps) {
+            pkg[section] = Object.fromEntries(
+              Object.entries(deps).filter(([key]) => key !== change.name),
+            );
+            modified = true;
+          }
+        }
+      }
+      continue;
+    }
+
+    let found = false;
+    for (const section of sections) {
       const record = pkg[section];
       if (record && typeof record === "object" && !Array.isArray(record)) {
         const deps = record as Record<string, string>;
         if (change.name in deps) {
           deps[change.name] = change.to;
           modified = true;
+          found = true;
         }
       }
+    }
+
+    if (!found && action === "add") {
+      const targetSection = change.section ?? "dependencies";
+      const existing = pkg[targetSection];
+      const targetObj =
+        existing && typeof existing === "object" && !Array.isArray(existing)
+          ? (existing as Record<string, string>)
+          : {};
+      targetObj[change.name] = change.to;
+      pkg[targetSection] = targetObj;
+      modified = true;
     }
   }
 
