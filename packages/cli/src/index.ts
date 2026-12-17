@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
@@ -8,6 +8,7 @@ import {
   AnthropicProvider,
   OpenAICompatibleProvider,
   NewLeafError,
+  buildVerifyReceipt,
   createLogger,
   getStatus,
   loadApplyState,
@@ -34,10 +35,12 @@ import {
   runRollback,
   runScan,
   scaffoldPack,
+  writeVerifyReceipt,
   type LlmProvider,
+  type UpgradePlan,
 } from "newleaf-core";
 
-export const CLI_VERSION = "0.0.66";
+export const CLI_VERSION = "0.0.67";
 
 export function createProgram(): Command {
   const program = new Command();
@@ -393,6 +396,24 @@ export function createProgram(): Command {
                 }
               },
             });
+            if (!opts.dryRun && results.length > 0) {
+              let parsedPlan: UpgradePlan | undefined;
+              try {
+                parsedPlan = JSON.parse(
+                  await readFile(join(projectRoot, ".newleaf", "plan.json"), "utf8"),
+                ) as UpgradePlan;
+              } catch {
+                // Ignore missing/unreadable plan.json
+              }
+              const receipt = buildVerifyReceipt({
+                stepResults: results,
+                ...(parsedPlan !== undefined ? { plan: parsedPlan } : {}),
+              });
+              const { mdPath } = await writeVerifyReceipt(projectRoot, receipt);
+              if (!globals.json) {
+                process.stderr.write(`[newleaf] Verification receipt: ${mdPath}\n`);
+              }
+            }
             if (globals.json) {
               process.stdout.write(`${JSON.stringify(results, null, 2)}\n`);
             } else {

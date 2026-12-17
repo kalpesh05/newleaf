@@ -4,16 +4,20 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   FakeLlmProvider,
+  VerifyReceiptSchema,
   applyDeterministicCompileFixes,
+  buildVerifyReceipt,
   getStatus,
   parsePeerConflictError,
   parseVerifyFailures,
   prepareOutDirWorkspace,
+  renderVerifyReceiptMarkdown,
   runApply,
   runApplyAll,
   runCommand,
   runPlan,
   runRollback,
+  writeVerifyReceipt,
   type EndOfLifeClient,
   type OsvClient,
   type RegistryClient,
@@ -302,6 +306,94 @@ describe("apply, repair, resume, and rollback", () => {
       );
       expect(updated).toContain('import { x } from "../../src/helpers/crypt";');
       expect(updated).toContain("autoClose: 5000");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("v67 Milestone C: generates Zod-validated .newleaf/verify.json and .newleaf/verify.md receipts", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v67-receipt-"));
+    try {
+      const fullPass = buildVerifyReceipt({
+        stepResults: [
+          {
+            stepId: "s1",
+            branch: "newleaf/s1",
+            status: "success",
+            commits: ["abc"],
+            repairAttempts: 0,
+            unresolved: [],
+            verify: [
+              { verifier: "build", status: "pass", durationMs: 10, logPath: "b.log", failures: [] },
+              {
+                verifier: "typecheck",
+                status: "pass",
+                durationMs: 10,
+                logPath: "t.log",
+                failures: [],
+              },
+              { verifier: "test", status: "pass", durationMs: 10, logPath: "u.log", failures: [] },
+            ],
+          },
+        ],
+        smokeCheck: { passed: true, checkedRoutes: 3, failures: [] },
+        now: new Date("2026-12-17T00:00:00Z"),
+      });
+      expect(VerifyReceiptSchema.parse(fullPass).overallStatus).toBe("pass");
+      expect(fullPass.verifiedPassing.map((i) => i.name)).toEqual([
+        "build",
+        "typecheck",
+        "test",
+        "route-smoke",
+      ]);
+      expect(fullPass.notVerifiedOrManual).toHaveLength(0);
+
+      const partial = buildVerifyReceipt({
+        stepResults: [
+          {
+            stepId: "s1",
+            branch: "newleaf/s1",
+            status: "partial",
+            commits: [],
+            repairAttempts: 1,
+            unresolved: ["[build] src/app.tsx: Type error"],
+            verify: [
+              { verifier: "build", status: "fail", durationMs: 10, logPath: "b.log", failures: [] },
+            ],
+          },
+        ],
+        plan: {
+          createdAt: "2026-12-17T00:00:00Z",
+          targets: ["nextjs", "--all"],
+          steps: [],
+          warnings: [],
+          dependencyAudit: [
+            {
+              name: "eslint",
+              current: "6.8.0",
+              target: "9.0.0",
+              tier: "major-gated",
+              reason: "Cross-major update with no AST codemod pack",
+            },
+          ],
+        },
+        now: new Date("2026-12-17T00:00:00Z"),
+      });
+      expect(partial.overallStatus).toBe("partial");
+      expect(partial.notVerifiedOrManual.some((i) => i.name === "dep:eslint")).toBe(true);
+      expect(partial.notVerifiedOrManual.some((i) => i.name === "test")).toBe(true);
+
+      const { jsonPath, mdPath } = await writeVerifyReceipt(dir, partial);
+      const savedJson = VerifyReceiptSchema.parse(
+        JSON.parse(await readFile(jsonPath, "utf8")) as unknown,
+      );
+      expect(savedJson.overallStatus).toBe("partial");
+      const md = await readFile(mdPath, "utf8");
+      expect(md).toContain("# Verification Receipt");
+      expect(md).toContain("## Verified & Passing");
+      expect(md).toContain("## Not Verified / Manual Review");
+      expect(md).toContain("dep:eslint");
+      expect(renderVerifyReceiptMarkdown(fullPass)).toContain("**Overall Status:** `pass`");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
