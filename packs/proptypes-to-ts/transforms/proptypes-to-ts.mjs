@@ -205,9 +205,10 @@ function transformPropTypesAst(filePath, source) {
       const info = interfacesToEmit.get(stmt.name.text);
       const firstParam = stmt.parameters[0];
       if (firstParam && !firstParam.type) {
+        const typePos = firstParam.initializer ? firstParam.name.getEnd() : firstParam.getEnd();
         edits.push({
-          start: firstParam.getEnd(),
-          end: firstParam.getEnd(),
+          start: typePos,
+          end: typePos,
           replacement: `: ${info.ifaceName}`,
         });
       }
@@ -224,9 +225,12 @@ function transformPropTypesAst(filePath, source) {
         if (fn && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) {
           const firstParam = fn.parameters[0];
           if (firstParam && !firstParam.type) {
+            const typePos = firstParam.initializer
+              ? firstParam.name.getEnd()
+              : firstParam.getEnd();
             edits.push({
-              start: firstParam.getEnd(),
-              end: firstParam.getEnd(),
+              start: typePos,
+              end: typePos,
               replacement: `: ${info.ifaceName}`,
             });
           }

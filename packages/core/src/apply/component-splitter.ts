@@ -515,6 +515,20 @@ function collectDeclaredNamesInBlock(block: ts.Block): Set<string> {
   return names;
 }
 
+function collectTypeReferenceNames(node: ts.Node): Set<string> {
+  const refs = new Set<string>();
+  function visit(n: ts.Node): void {
+    if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName)) {
+      refs.add(n.typeName.text);
+    } else if (ts.isExpressionWithTypeArguments(n) && ts.isIdentifier(n.expression)) {
+      refs.add(n.expression.text);
+    }
+    ts.forEachChild(n, visit);
+  }
+  ts.forEachChild(node, visit);
+  return refs;
+}
+
 export async function splitMonolithicFile(
   projectRoot: string,
   relFile: string,
@@ -744,7 +758,7 @@ export async function splitMonolithicFile(
     }
     if (ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) {
       const text = source.slice(stmt.getStart(sf), stmt.getEnd());
-      const refs = collectReferencedIdentifiers(stmt);
+      const refs = collectTypeReferenceNames(stmt);
       const usesImportsOrRuntime = [...refs].some((r) => importNames.has(r) || topDeclNames.has(r));
       if (!usesImportsOrRuntime && nonJsxExt === ".ts") {
         const isExported = Boolean(
@@ -767,11 +781,33 @@ export async function splitMonolithicFile(
 
     if (ts.isFunctionDeclaration(stmt) && stmt.name) {
       utilStmts.push({ stmt, name: stmt.name.text, isExported: helperInfo.isExported, text });
-    } else if (
-      ts.isVariableStatement(stmt) &&
-      helperInfo.names.every((n) => /^[A-Z0-9_]+$/.test(n))
-    ) {
-      constStmts.push({ stmt, names: helperInfo.names, isExported: helperInfo.isExported, text });
+    } else if (ts.isVariableStatement(stmt) && stmt.declarationList.declarations.length === 1) {
+      const decl = stmt.declarationList.declarations[0];
+      const init = decl?.initializer;
+      if (decl && ts.isIdentifier(decl.name) && init) {
+        if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+          utilStmts.push({
+            stmt,
+            name: decl.name.text,
+            isExported: helperInfo.isExported,
+            text,
+          });
+        } else if (
+          ts.isObjectLiteralExpression(init) ||
+          ts.isArrayLiteralExpression(init) ||
+          ts.isStringLiteral(init) ||
+          ts.isNumericLiteral(init) ||
+          init.kind === ts.SyntaxKind.TrueKeyword ||
+          init.kind === ts.SyntaxKind.FalseKeyword
+        ) {
+          constStmts.push({
+            stmt,
+            names: [decl.name.text],
+            isExported: helperInfo.isExported,
+            text,
+          });
+        }
+      }
     }
   }
 
@@ -975,6 +1011,19 @@ export async function refactorTargetsWithLlm(options: {
   return [...new Set(changedFiles)];
 }
 
+async function resolveExistingTargetFile(projectRoot: string, relFile: string): Promise<string> {
+  const normalized = relFile.replace(/\\/g, "/");
+  if (await exists(resolve(projectRoot, normalized))) return normalized;
+  if (/\.(?:js|jsx)$/.test(normalized)) {
+    const base = normalized.replace(/\.(?:js|jsx)$/, "");
+    for (const ext of [".tsx", ".ts"]) {
+      const candidate = `${base}${ext}`;
+      if (await exists(resolve(projectRoot, candidate))) return candidate;
+    }
+  }
+  return normalized;
+}
+
 export async function applyRefactorTargets(options: {
   projectRoot: string;
   step: UpgradeStep;
@@ -982,8 +1031,15 @@ export async function applyRefactorTargets(options: {
   logger?: Logger;
 }): Promise<string[]> {
   const { projectRoot, step, llmProvider, logger } = options;
-  const targets = step.refactorTargets ?? [];
-  if (targets.length === 0) return [];
+  const rawTargets = step.refactorTargets ?? [];
+  if (rawTargets.length === 0) return [];
+
+  const targets = await Promise.all(
+    rawTargets.map(async (t) => ({
+      ...t,
+      file: await resolveExistingTargetFile(projectRoot, t.file),
+    })),
+  );
 
   const isNextTarget = step.packId.toLowerCase().includes("next");
   const changedFiles: string[] = [];
@@ -995,7 +1051,7 @@ export async function applyRefactorTargets(options: {
       if (splitRes.changed) {
         changedFiles.push(...splitRes.writtenFiles);
         handledFiles.add(target.file);
-      } else if (target.kind === "split-long-component") {
+      } else {
         const monoRes = await splitMonolithicFile(projectRoot, target.file);
         if (monoRes.changed) {
           changedFiles.push(...monoRes.writtenFiles);

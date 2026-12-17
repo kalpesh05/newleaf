@@ -2327,6 +2327,9 @@ describe("planner", () => {
           "export const FilterInput = ({ label, limit = 10 }) => {",
           "  return <input aria-label={label} data-limit={limit} onChange={(e) => console.log(e.target.value)} />;",
           "};",
+          "export const DefaultedBtn = ({ onSelect } = {}) => {",
+          "  return <button onClick={() => onSelect?.()}>Go</button>;",
+          "};",
         ].join("\n"),
       );
 
@@ -2345,6 +2348,7 @@ describe("planner", () => {
       expect(panelTsx).toContain("limit?: number;");
       expect(panelTsx).toContain("({ label, limit = 10 }: FilterInputProps)");
       expect(panelTsx).toContain("(e: React.ChangeEvent<HTMLInputElement>) =>");
+      expect(panelTsx).toContain("({ onSelect }: DefaultedBtnProps = {})");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

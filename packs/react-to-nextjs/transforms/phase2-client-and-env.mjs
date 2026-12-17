@@ -719,9 +719,12 @@ function enhanceTypeScriptSource(source, relPath) {
       if (info) {
         const firstParam = stmt.parameters[0];
         if (firstParam && !firstParam.type) {
+          const typePos = firstParam.initializer
+            ? firstParam.name.getEnd()
+            : firstParam.getEnd();
           edits.push({
-            start: firstParam.getEnd(),
-            end: firstParam.getEnd(),
+            start: typePos,
+            end: typePos,
             replacement: `: ${info.ifaceName}`,
           });
         }
@@ -762,9 +765,12 @@ function enhanceTypeScriptSource(source, relPath) {
           if (!info) continue;
           const firstParam = fn.parameters[0];
           if (firstParam && !firstParam.type) {
+            const typePos = firstParam.initializer
+              ? firstParam.name.getEnd()
+              : firstParam.getEnd();
             edits.push({
-              start: firstParam.getEnd(),
-              end: firstParam.getEnd(),
+              start: typePos,
+              end: typePos,
               replacement: `: ${info.ifaceName}`,
             });
           }

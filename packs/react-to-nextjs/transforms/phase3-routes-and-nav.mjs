@@ -355,7 +355,8 @@ function needsSsrFalseDynamic(source) {
 }
 
 for (const route of sortedRoutes) {
-  const subDir = routePathToAppDir(route.routePath, dynamicSlugByParent);
+  try {
+    const subDir = routePathToAppDir(route.routePath, dynamicSlugByParent);
   if (subDir === null) continue;
   const targetDir = subDir ? join(projectRoot, "app", subDir) : join(projectRoot, "app");
   const targetFile = join(targetDir, `page.${pageExt}`);
@@ -457,6 +458,9 @@ for (const route of sortedRoutes) {
       `${metaTypeImport}${suspenseImport}${compImport}\n${metaBlock}${pagePropsBlock}\n${pageSig} {\n  return ${bodyJsx};\n}\n`,
       "utf8",
     );
+  }
+  } catch {
+    // Skip individual route errors so remaining pages and boundaries still generate
   }
 }
 

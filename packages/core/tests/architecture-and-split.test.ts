@@ -573,4 +573,79 @@ ${padding}
     expect(funcParent).toContain('renderToolbar({ active, label }, "top")');
     expect((await runRefactorGate(root, funcRes.writtenFiles)).ok).toBe(true);
   });
+
+  it("v54: resolves .js -> .tsx refactorTargets, extracts interfaces despite field name collisions, and extracts camelCase consts/arrows", async () => {
+    const root = await makeTempProject("v54-resolve-split");
+    await mkdir(join(root, "src", "pages"), { recursive: true });
+    const padding = Array.from({ length: 300 }, (_, i) => `      <li>Row ${String(i)}</li>`).join(
+      "\n",
+    );
+
+    await writeFile(
+      join(root, "src", "pages", "Dash.tsx"),
+      `"use client";
+import React from "react";
+import { renameWorkspace } from "./actions";
+
+export interface DashProps {
+  renameWorkspace?: () => void;
+}
+
+const toastConfig = { position: "bottom-left", closeButton: false };
+const reorder = (list: unknown[]) => list.slice();
+
+export default class Dash extends React.Component<DashProps, Record<string, unknown>> {
+  render() {
+    return (
+      <main data-pos={toastConfig.position} data-len={reorder([]).length}>
+        <ul>
+${padding}
+        </ul>
+      </main>
+    );
+  }
+}
+`,
+      "utf8",
+    );
+
+    const step: UpgradeStep = {
+      id: "s4",
+      title: "Optimize",
+      packId: "react-to-nextjs:optimize-and-parity",
+      from: "18",
+      to: "15",
+      dependencyChanges: [],
+      transforms: [],
+      risk: "medium",
+      targetRationale: "Test",
+      blockers: [],
+      dependsOn: [],
+      refactorTargets: [
+        {
+          file: "src/pages/Dash.js",
+          kind: "split-server-client",
+          lineCount: 330,
+          reason: "Test .js -> .tsx resolution",
+        },
+      ],
+    };
+
+    const written = await applyRefactorTargets({ projectRoot: root, step });
+    expect(written).toEqual(
+      expect.arrayContaining([
+        "src/pages/Dash.types.ts",
+        "src/pages/Dash.constants.ts",
+        "src/pages/Dash.utils.ts",
+        "src/pages/Dash.tsx",
+      ]),
+    );
+    const types = await readFile(join(root, "src", "pages", "Dash.types.ts"), "utf8");
+    const constants = await readFile(join(root, "src", "pages", "Dash.constants.ts"), "utf8");
+    const utils = await readFile(join(root, "src", "pages", "Dash.utils.ts"), "utf8");
+    expect(types).toContain("export interface DashProps");
+    expect(constants).toContain("export const toastConfig");
+    expect(utils).toContain("export const reorder");
+    expect((await runRefactorGate(root, written)).ok).toBe(true);
+  });
 });
