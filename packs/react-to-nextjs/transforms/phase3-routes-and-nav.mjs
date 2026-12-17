@@ -368,7 +368,9 @@ for (const route of sortedRoutes) {
   if (!imp || !imp.spec.startsWith(".")) continue;
 
   const absTargetModule = resolve(dirname(route.sourceFile), imp.spec);
-  let relFromPage = relative(targetDir, absTargetModule).replace(/\\/g, "/");
+  let relFromPage = relative(targetDir, absTargetModule)
+    .replace(/\\/g, "/")
+    .replace(/\.(?:js|jsx|ts|tsx)$/, "");
   if (!relFromPage.startsWith(".")) relFromPage = `./${relFromPage}`;
 
   const resolvedTargetFile = await resolveModuleFile(absTargetModule);

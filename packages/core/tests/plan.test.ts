@@ -2806,4 +2806,43 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("v59: strips stale .js/.jsx extension from generated app/**/page.tsx component imports", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v59-ext-"));
+    const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+    const phase3 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs");
+    try {
+      await mkdir(join(dir, "src", "pages", "AiCreator"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "v59-ext-fixture",
+            version: "1.0.0",
+            dependencies: { react: "18.2.0", "react-dom": "18.2.0", "react-router-dom": "6.20.0" },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(
+        join(dir, "src", "pages", "AiCreator", "index.tsx"),
+        "export default function AiCreator() { return <div>AI</div>; }\n",
+      );
+      await writeFile(
+        join(dir, "src", "App.tsx"),
+        'import { Routes, Route } from "react-router-dom";\nimport AiCreator from "./pages/AiCreator/index.js";\nexport default function App() { return <Routes><Route path="/ai-database-creator" element={<AiCreator />} /></Routes>; }\n',
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase1, dir], { cwd: dir, env })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase3, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const pageTsx = await readFile(join(dir, "app", "ai-database-creator", "page.tsx"), "utf8");
+      expect(pageTsx).toContain('import AiCreator from "../../src/pages/AiCreator/index";');
+      expect(pageTsx).not.toContain("/index.js");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
