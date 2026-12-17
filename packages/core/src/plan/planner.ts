@@ -91,6 +91,63 @@ export const TsReadinessSummarySchema = z.object({
   windowGlobals: z.array(z.string()),
 });
 
+export const AuthAndMiddlewareSummarySchema = z.object({
+  protectedRoutes: z.array(z.string()),
+  authStorageKeys: z.array(z.string()),
+  loginRedirects: z.array(z.string()),
+});
+
+export const ServerAndApiSummarySchema = z.object({
+  entryFiles: z.array(z.string()),
+  proxyTargets: z.array(z.string()),
+  expressRoutes: z.array(
+    z.object({
+      method: z.string(),
+      path: z.string(),
+      file: z.string(),
+    }),
+  ),
+  htmlTemplateInjections: z.array(z.string()),
+});
+
+export const HtmlScriptsAndHeadSummarySchema = z.object({
+  htmlFile: z.string().optional(),
+  externalScripts: z.array(
+    z.object({
+      src: z.string(),
+      asyncOrDefer: z.boolean(),
+    }),
+  ),
+  inlineScriptCount: z.number().int().nonnegative(),
+  fontLinks: z.array(z.string()),
+  metaTagsCount: z.number().int().nonnegative(),
+});
+
+export const SsrStateRisksSummarySchema = z.object({
+  storeSingletons: z.array(z.string()),
+  topLevelBrowserReads: z.array(
+    z.object({
+      file: z.string(),
+      line: z.number().int().nonnegative(),
+      symbol: z.string(),
+    }),
+  ),
+});
+
+export const CssAndAssetsSummarySchema = z.object({
+  nonLayoutGlobalCss: z.array(z.string()),
+  webpackTildeImports: z.array(z.object({ file: z.string(), specifier: z.string() })),
+  requireAssetCalls: z.array(z.object({ file: z.string(), specifier: z.string() })),
+  rawImgTagFiles: z.array(z.string()),
+  pathAliases: z.array(z.string()),
+});
+
+export const PreExistingIssueSchema = z.object({
+  file: z.string().min(1),
+  line: z.number().int().nonnegative(),
+  message: z.string().min(1),
+});
+
 export const MigrationBreakageSummarySchema = z.object({
   routeGroups: z.array(
     z.object({
@@ -117,6 +174,11 @@ export const MigrationBreakageSummarySchema = z.object({
       pattern: z.string(),
     }),
   ),
+  authAndMiddleware: AuthAndMiddlewareSummarySchema.optional(),
+  serverAndApi: ServerAndApiSummarySchema.optional(),
+  htmlScriptsAndHead: HtmlScriptsAndHeadSummarySchema.optional(),
+  ssrStateRisks: SsrStateRisksSummarySchema.optional(),
+  cssAndAssets: CssAndAssetsSummarySchema.optional(),
 });
 
 export const UpgradePlanSchema = z.object({
@@ -127,6 +189,7 @@ export const UpgradePlanSchema = z.object({
   architectureInsights: z.array(z.string()).optional(),
   tsReadiness: TsReadinessSummarySchema.optional(),
   migrationBreakages: MigrationBreakageSummarySchema.optional(),
+  preExistingIssues: z.array(PreExistingIssueSchema).optional(),
 });
 
 const SUBJECT_ALIASES: Record<string, string> = {
@@ -821,6 +884,10 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
     }
   }
 
+  const dedupedIssues = Array.from(
+    new Map(syntaxIssues.map((i) => [`${i.file}:${String(i.line)}:${i.message}`, i])).values(),
+  );
+
   const plan: UpgradePlan = {
     createdAt: now.toISOString(),
     targets: options.all ? [...targets, "--all"] : targets,
@@ -829,13 +896,16 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
     ...(architectureInsights.length > 0 ? { architectureInsights } : {}),
     ...(arch.tsReadiness ? { tsReadiness: arch.tsReadiness } : {}),
     ...(arch.migrationBreakages ? { migrationBreakages: arch.migrationBreakages } : {}),
+    ...(dedupedIssues.length > 0 ? { preExistingIssues: dedupedIssues } : {}),
   };
   UpgradePlanSchema.parse(plan);
 
   if (options.writePlan !== false) {
     const planPath = join(root, ".newleaf", "plan.json");
+    const planMdPath = join(root, ".newleaf", "plan.md");
     await mkdir(dirname(planPath), { recursive: true });
     await writeFile(planPath, `${JSON.stringify(plan, null, 2)}\n`, "utf8");
+    await writeFile(planMdPath, renderUpgradePlanMarkdown(plan), "utf8");
   }
 
   return plan;
@@ -957,6 +1027,48 @@ export function renderPlanTerminal(plan: UpgradePlan): string {
           `  * Legacy bundler patterns: ${String(mb.legacyBundlerPatterns.length)} occurrence(s)`,
         );
       }
+      if (mb.authAndMiddleware) {
+        const am = mb.authAndMiddleware;
+        if (am.protectedRoutes.length > 0 || am.authStorageKeys.length > 0) {
+          lines.push(
+            `  * Auth & Middleware: ${String(am.protectedRoutes.length)} protected route(s), ${String(am.authStorageKeys.length)} storage/cookie key(s), ${String(am.loginRedirects.length)} redirect target(s)`,
+          );
+        }
+      }
+      if (mb.serverAndApi && mb.serverAndApi.entryFiles.length > 0) {
+        const sa = mb.serverAndApi;
+        lines.push(
+          `  * Server & API: ${sa.entryFiles.join(", ")} (${String(sa.expressRoutes.length)} route(s), ${String(sa.proxyTargets.length)} proxy target(s))`,
+        );
+      }
+      if (mb.htmlScriptsAndHead?.htmlFile) {
+        const hs = mb.htmlScriptsAndHead;
+        const htmlFile = hs.htmlFile ?? "";
+        lines.push(
+          `  * HTML Scripts & Head (${htmlFile}): ${String(hs.externalScripts.length)} external script(s), ${String(hs.inlineScriptCount)} inline, ${String(hs.fontLinks.length)} font link(s)`,
+        );
+      }
+      if (mb.ssrStateRisks) {
+        const sr = mb.ssrStateRisks;
+        if (sr.storeSingletons.length > 0 || sr.topLevelBrowserReads.length > 0) {
+          lines.push(
+            `  * SSR State Risks: ${String(sr.storeSingletons.length)} store singleton(s), ${String(sr.topLevelBrowserReads.length)} top-level browser global read(s)`,
+          );
+        }
+      }
+      if (mb.cssAndAssets) {
+        const ca = mb.cssAndAssets;
+        if (
+          ca.nonLayoutGlobalCss.length > 0 ||
+          ca.webpackTildeImports.length > 0 ||
+          ca.requireAssetCalls.length > 0 ||
+          ca.rawImgTagFiles.length > 0
+        ) {
+          lines.push(
+            `  * CSS & Assets: ${String(ca.nonLayoutGlobalCss.length)} non-layout CSS import(s), ${String(ca.webpackTildeImports.length)} ~ tilde import(s), ${String(ca.requireAssetCalls.length)} require(asset), ${String(ca.rawImgTagFiles.length)} file(s) with <img>`,
+          );
+        }
+      }
     }
   }
 
@@ -976,5 +1088,175 @@ export function renderPlanTerminal(plan: UpgradePlan): string {
     }
   }
 
+  lines.push("");
+  lines.push("Full per-file plan written to .newleaf/plan.md");
+
   return `${lines.join("\n")}\n`;
+}
+
+export function renderUpgradePlanMarkdown(plan: UpgradePlan): string {
+  const md: string[] = [];
+  md.push(`# Upgrade Plan (${plan.targets.join(", ") || "none"})`);
+  md.push("");
+  md.push(`- **Generated:** ${plan.createdAt}`);
+  md.push(`- **Steps:** ${String(plan.steps.length)}`);
+  md.push("");
+
+  md.push("## Execution Steps");
+  md.push("");
+  for (const step of plan.steps) {
+    const deps = step.dependsOn.length > 0 ? ` _(after ${step.dependsOn.join(", ")})_` : "";
+    md.push(`### [${step.id}] ${step.title} (\`${step.packId}\`)${deps}`);
+    md.push(`- **Rationale:** ${step.targetRationale}`);
+    if (step.dependencyChanges.length > 0) {
+      md.push(
+        `- **Dependencies:** ${step.dependencyChanges.map((d) => `\`${d.name}@${d.to}\``).join(", ")}`,
+      );
+    }
+    if (step.blockers.length > 0) {
+      for (const blocker of step.blockers) {
+        md.push(`- **Blocker:** ${blocker}`);
+      }
+    }
+    if (step.refactorTargets && step.refactorTargets.length > 0) {
+      md.push("");
+      md.push(`#### Refactor Targets (${String(step.refactorTargets.length)})`);
+      md.push("");
+      md.push("| Kind | File | Lines | Reason |");
+      md.push("|------|------|------:|--------|");
+      for (const rt of step.refactorTargets) {
+        md.push(`| \`${rt.kind}\` | \`${rt.file}\` | ${String(rt.lineCount)} | ${rt.reason} |`);
+      }
+    }
+    md.push("");
+  }
+
+  if (plan.tsReadiness) {
+    const ts = plan.tsReadiness;
+    const fc = ts.fileCounts;
+    md.push("## TypeScript Readiness Inventory");
+    md.push("");
+    md.push(
+      `- **Source files:** ${String(fc.js)} \`.js\`, ${String(fc.jsx)} \`.jsx\`, ${String(fc.ts)} \`.ts\`, ${String(fc.tsx)} \`.tsx\`, ${String(fc.cjs)} \`.cjs\`, ${String(fc.mjs)} \`.mjs\``,
+    );
+    if (ts.missingTypesPackages.length > 0) {
+      md.push(
+        `- **Missing \`@types/*\` packages:** ${ts.missingTypesPackages.map((p) => `\`${p}\``).join(", ")}`,
+      );
+    }
+    if (ts.windowGlobals.length > 0) {
+      md.push(
+        `- **Window/SDK globals (\`global.d.ts\`):** ${ts.windowGlobals.map((g) => `\`${g}\``).join(", ")}`,
+      );
+    }
+    if (ts.cjsFiles.length > 0) {
+      md.push(
+        `- **CommonJS modules (${String(ts.cjsFiles.length)}):** ${ts.cjsFiles
+          .slice(0, 50)
+          .map((f) => `\`${f}\``)
+          .join(", ")}`,
+      );
+    }
+    if (ts.classComponentFiles.length > 0) {
+      md.push(
+        `- **Class components (${String(ts.classComponentFiles.length)}):** ${ts.classComponentFiles
+          .slice(0, 50)
+          .map((f) => `\`${f}\``)
+          .join(", ")}`,
+      );
+    }
+    md.push("");
+  }
+
+  if (plan.migrationBreakages) {
+    const mb = plan.migrationBreakages;
+    md.push("## Next.js Architecture & Breakage Map");
+    md.push("");
+    if (mb.routeGroups.length > 0) {
+      for (const rg of mb.routeGroups) {
+        md.push(
+          `- **Route group \`${rg.group}\` (${String(rg.routes.length)}):** ${rg.routes.map((r) => `\`${r}\``).join(", ")}`,
+        );
+      }
+    }
+    if (mb.authAndMiddleware) {
+      const am = mb.authAndMiddleware;
+      md.push(
+        `- **Auth & Middleware:** ${String(am.protectedRoutes.length)} protected route(s), storage/cookie keys: ${am.authStorageKeys.map((k) => `\`${k}\``).join(", ") || "none"}, redirects: ${am.loginRedirects.map((r) => `\`${r}\``).join(", ") || "none"}`,
+      );
+    }
+    if (mb.serverAndApi && mb.serverAndApi.entryFiles.length > 0) {
+      const sa = mb.serverAndApi;
+      md.push(
+        `- **Server & API (${sa.entryFiles.map((f) => `\`${f}\``).join(", ")}):** ${String(sa.expressRoutes.length)} route(s), proxies: ${sa.proxyTargets.map((p) => `\`${p}\``).join(", ") || "none"}`,
+      );
+    }
+    if (mb.htmlScriptsAndHead?.htmlFile) {
+      const hs = mb.htmlScriptsAndHead;
+      const htmlFile = hs.htmlFile ?? "";
+      md.push(
+        `- **HTML Head & Scripts (\`${htmlFile}\`):** ${String(hs.externalScripts.length)} external script(s), ${String(hs.inlineScriptCount)} inline script(s), ${String(hs.fontLinks.length)} font link(s), ${String(hs.metaTagsCount)} meta tag(s)`,
+      );
+      for (const s of hs.externalScripts) {
+        md.push(`  - \`${s.src}\` (${s.asyncOrDefer ? "async/defer" : "blocking"})`);
+      }
+    }
+    if (mb.ssrStateRisks) {
+      const sr = mb.ssrStateRisks;
+      if (sr.storeSingletons.length > 0) {
+        md.push(
+          `- **Redux/Store singletons:** ${sr.storeSingletons.map((f) => `\`${f}\``).join(", ")}`,
+        );
+      }
+      if (sr.topLevelBrowserReads.length > 0) {
+        md.push(
+          `- **Top-level browser global reads (${String(sr.topLevelBrowserReads.length)}):**`,
+        );
+        for (const hit of sr.topLevelBrowserReads) {
+          md.push(`  - \`${hit.file}:${String(hit.line)}\` (\`${hit.symbol}\`)`);
+        }
+      }
+    }
+    if (mb.cssAndAssets) {
+      const ca = mb.cssAndAssets;
+      md.push(
+        `- **CSS & Assets:** ${String(ca.nonLayoutGlobalCss.length)} non-layout CSS import(s), ${String(ca.webpackTildeImports.length)} \`~\` import(s), ${String(ca.requireAssetCalls.length)} \`require(asset)\` call(s), ${String(ca.rawImgTagFiles.length)} file(s) with \`<img>\`, aliases: ${ca.pathAliases.map((a) => `\`${a}\``).join(", ") || "none"}`,
+      );
+    }
+    if (mb.envKeyRenameNeeded.length > 0) {
+      md.push(
+        `- **Env keys needing \`NEXT_PUBLIC_\`:** ${mb.envKeyRenameNeeded.map((k) => `\`${k}\``).join(", ")}`,
+      );
+    }
+    if (mb.browserOnlyDynamicFiles.length > 0) {
+      md.push(
+        `- **Browser-only libs (\`next/dynamic\`):** ${mb.browserOnlyDynamicFiles.map((f) => `\`${f}\``).join(", ")}`,
+      );
+    }
+    md.push("");
+  }
+
+  if (plan.preExistingIssues && plan.preExistingIssues.length > 0) {
+    md.push(`## Pre-Existing Source Issues (${String(plan.preExistingIssues.length)})`);
+    md.push("");
+    md.push("| File | Line | Issue |");
+    md.push("|------|-----:|-------|");
+    for (const issue of plan.preExistingIssues) {
+      md.push(
+        `| \`${issue.file}\` | ${String(issue.line)} | ${issue.message.replace(/\|/g, "\\|")} |`,
+      );
+    }
+    md.push("");
+  }
+
+  if (plan.warnings.length > 0) {
+    md.push("## Warnings");
+    md.push("");
+    for (const w of plan.warnings) {
+      md.push(`- ${w}`);
+    }
+    md.push("");
+  }
+
+  return `${md.join("\n")}\n`;
 }

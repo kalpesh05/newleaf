@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { MigrationBreakageSummary, TsReadinessSummary } from "./project/architecture.js";
+import type { SourceSyntaxIssue } from "./scan/syntax-preflight.js";
 
 export const SeveritySchema = z.enum(["critical", "high", "medium", "low", "info"]);
 export type Severity = z.infer<typeof SeveritySchema>;
@@ -101,6 +102,7 @@ export interface UpgradePlan {
   architectureInsights?: string[];
   tsReadiness?: TsReadinessSummary;
   migrationBreakages?: MigrationBreakageSummary;
+  preExistingIssues?: SourceSyntaxIssue[];
 }
 
 export interface VerifyFailure {

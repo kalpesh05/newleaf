@@ -2403,4 +2403,171 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("v55 Milestone 1: populates deep planning detectors (auth, server, html, ssr risks, css, preExistingIssues) and writes .newleaf/plan.md", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v55-plan-"));
+    try {
+      await mkdir(join(dir, "public"), { recursive: true });
+      await mkdir(join(dir, "src", "store"), { recursive: true });
+      await mkdir(join(dir, "src", "pages"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "deep-plan-fixture",
+            version: "1.0.0",
+            dependencies: { react: "18.2.0", "react-dom": "18.2.0", "react-router-dom": "6.20.0" },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify(
+          {
+            name: "deep-plan-fixture",
+            version: "1.0.0",
+            lockfileVersion: 3,
+            packages: {
+              "": {
+                name: "deep-plan-fixture",
+                version: "1.0.0",
+                dependencies: {
+                  react: "18.2.0",
+                  "react-dom": "18.2.0",
+                  "react-router-dom": "6.20.0",
+                },
+              },
+              "node_modules/react": { version: "18.2.0" },
+              "node_modules/react-dom": { version: "18.2.0" },
+              "node_modules/react-router-dom": { version: "6.20.0" },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(
+        join(dir, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { paths: { "@/*": ["./src/*"] } } }, null, 2),
+      );
+      await writeFile(
+        join(dir, "public", "index.html"),
+        [
+          "<!doctype html>",
+          "<html><head>",
+          '<meta charset="utf-8" />',
+          '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter&display=swap" />',
+          '<script src="https://cdn.example.com/analytics.js" async></script>',
+          "<script>window.__INIT__ = true;</script>",
+          "</head><body><div id='root'></div></body></html>",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "server.js"),
+        [
+          'const express = require("express");',
+          "const app = express();",
+          'app.use("/api", { target: "https://api.example.com" });',
+          'app.get("/health", (req, res) => res.send("ok"));',
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "store", "index.js"),
+        [
+          'import { createStore } from "redux";',
+          'export const initialToken = localStorage.getItem("auth_token");',
+          'export const safeCheck = typeof window !== "undefined" ? window.location.href : "";',
+          "export const store = createStore(() => ({}));",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "pages", "Dashboard.jsx"),
+        [
+          'import React, { useEffect } from "react";',
+          'import "../styles/dashboard.css";',
+          'import "~antd/dist/antd.css";',
+          'const logo = require("./logo.png");',
+          "export default function Dashboard() {",
+          "  useEffect(() => { window.scrollTo(0, 0); }, []);",
+          '  return <div ref={rowData.id}><img src={logo} alt="logo" /></div>;',
+          "}",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "App.jsx"),
+        [
+          'import { Routes, Route, Navigate } from "react-router-dom";',
+          'import Dashboard from "./pages/Dashboard";',
+          "function RequireAuth({ children }) { return children; }",
+          "export default function App() {",
+          "  return (",
+          "    <Routes>",
+          '      <Route path="/dashboard" element={<RequireAuth><Dashboard /></RequireAuth>} />',
+          '      <Route path="/old" element={<Navigate to="/login" />} />',
+          "    </Routes>",
+          "  );",
+          "}",
+        ].join("\n"),
+      );
+
+      const plan = await runPlan({
+        projectRoot: dir,
+        targets: ["react-to-nextjs"],
+        packsDir: PACKS_DIR,
+      });
+
+      const mb = plan.migrationBreakages;
+      expect(mb).toBeDefined();
+      expect(mb?.authAndMiddleware?.authStorageKeys).toContain("auth_token");
+      expect(mb?.authAndMiddleware?.loginRedirects).toContain("/login");
+      expect(mb?.authAndMiddleware?.protectedRoutes).toContain("/dashboard");
+
+      expect(mb?.serverAndApi?.entryFiles).toContain("server.js");
+      expect(mb?.serverAndApi?.proxyTargets).toContain("/api");
+      expect(mb?.serverAndApi?.expressRoutes).toEqual(
+        expect.arrayContaining([expect.objectContaining({ method: "GET", path: "/health" })]),
+      );
+
+      expect(mb?.htmlScriptsAndHead?.htmlFile).toBe("public/index.html");
+      expect(mb?.htmlScriptsAndHead?.externalScripts).toEqual([
+        { src: "https://cdn.example.com/analytics.js", asyncOrDefer: true },
+      ]);
+      expect(mb?.htmlScriptsAndHead?.inlineScriptCount).toBe(1);
+      expect(mb?.htmlScriptsAndHead?.fontLinks).toEqual([
+        "https://fonts.googleapis.com/css2?family=Inter&display=swap",
+      ]);
+
+      expect(mb?.ssrStateRisks?.storeSingletons).toContain("src/store/index.js");
+      expect(mb?.ssrStateRisks?.topLevelBrowserReads).toEqual([
+        { file: "src/store/index.js", line: 2, symbol: "localStorage" },
+      ]);
+
+      expect(mb?.cssAndAssets?.nonLayoutGlobalCss).toContain(
+        "src/pages/Dashboard.jsx -> ../styles/dashboard.css",
+      );
+      expect(mb?.cssAndAssets?.webpackTildeImports).toEqual([
+        { file: "src/pages/Dashboard.jsx", specifier: "~antd/dist/antd.css" },
+      ]);
+      expect(mb?.cssAndAssets?.requireAssetCalls).toEqual([
+        { file: "src/pages/Dashboard.jsx", specifier: "./logo.png" },
+      ]);
+      expect(mb?.cssAndAssets?.rawImgTagFiles).toContain("src/pages/Dashboard.jsx");
+      expect(mb?.cssAndAssets?.pathAliases).toEqual(["@/*"]);
+
+      expect(plan.preExistingIssues?.length).toBeGreaterThan(0);
+      expect(plan.preExistingIssues?.some((i) => i.file === "src/pages/Dashboard.jsx")).toBe(true);
+
+      const planMd = await readFile(join(dir, ".newleaf", "plan.md"), "utf8");
+      expect(planMd).toContain("# Upgrade Plan (react-to-nextjs)");
+      expect(planMd).toContain("## Next.js Architecture & Breakage Map");
+      expect(planMd).toContain("## Pre-Existing Source Issues");
+
+      const terminal = renderPlanTerminal(plan);
+      expect(terminal).toContain("Full per-file plan written to .newleaf/plan.md");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

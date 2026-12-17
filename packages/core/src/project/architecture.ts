@@ -45,6 +45,40 @@ export interface TsReadinessSummary {
   windowGlobals: string[];
 }
 
+export interface AuthAndMiddlewareSummary {
+  protectedRoutes: string[];
+  authStorageKeys: string[];
+  loginRedirects: string[];
+}
+
+export interface ServerAndApiSummary {
+  entryFiles: string[];
+  proxyTargets: string[];
+  expressRoutes: { method: string; path: string; file: string }[];
+  htmlTemplateInjections: string[];
+}
+
+export interface HtmlScriptsAndHeadSummary {
+  htmlFile?: string;
+  externalScripts: { src: string; asyncOrDefer: boolean }[];
+  inlineScriptCount: number;
+  fontLinks: string[];
+  metaTagsCount: number;
+}
+
+export interface SsrStateRisksSummary {
+  storeSingletons: string[];
+  topLevelBrowserReads: { file: string; line: number; symbol: string }[];
+}
+
+export interface CssAndAssetsSummary {
+  nonLayoutGlobalCss: string[];
+  webpackTildeImports: { file: string; specifier: string }[];
+  requireAssetCalls: { file: string; specifier: string }[];
+  rawImgTagFiles: string[];
+  pathAliases: string[];
+}
+
 export interface MigrationBreakageSummary {
   routeGroups: { group: "(marketing)" | "(auth)" | "(app)"; routes: string[] }[];
   monolithicSplits: {
@@ -59,6 +93,11 @@ export interface MigrationBreakageSummary {
   envKeyRenameNeeded: string[];
   browserOnlyDynamicFiles: string[];
   legacyBundlerPatterns: { file: string; pattern: string }[];
+  authAndMiddleware?: AuthAndMiddlewareSummary;
+  serverAndApi?: ServerAndApiSummary;
+  htmlScriptsAndHead?: HtmlScriptsAndHeadSummary;
+  ssrStateRisks?: SsrStateRisksSummary;
+  cssAndAssets?: CssAndAssetsSummary;
 }
 
 export interface ProjectArchitectureSummary {
@@ -384,6 +423,157 @@ async function detectLegacyEnvKeys(root: string): Promise<string[]> {
   return [...keys].sort();
 }
 
+async function detectHtmlScriptsAndHead(root: string): Promise<HtmlScriptsAndHeadSummary> {
+  const candidates = ["public/index.html", "index.html", "views/index.ejs", "src/index.html"];
+  for (const candidate of candidates) {
+    try {
+      const html = await readFile(join(root, candidate), "utf8");
+      const externalScripts: { src: string; asyncOrDefer: boolean }[] = [];
+      let inlineScriptCount = 0;
+      for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+        const attrs = m[1] ?? "";
+        const body = (m[2] ?? "").trim();
+        const srcMatch = /\bsrc\s*=\s*["']([^"']+)["']/i.exec(attrs);
+        if (srcMatch?.[1]) {
+          externalScripts.push({
+            src: srcMatch[1],
+            asyncOrDefer: /\b(?:async|defer)\b/i.test(attrs),
+          });
+        } else if (body.length > 0) {
+          inlineScriptCount += 1;
+        }
+      }
+
+      const fontLinks: string[] = [];
+      for (const m of html.matchAll(/<link\b([^>]*)>/gi)) {
+        const attrs = m[1] ?? "";
+        const hrefMatch = /\bhref\s*=\s*["']([^"']+)["']/i.exec(attrs);
+        if (
+          hrefMatch?.[1] &&
+          /fonts\.googleapis|fonts\.gstatic|use\.typekit|font/i.test(hrefMatch[1])
+        ) {
+          fontLinks.push(hrefMatch[1]);
+        }
+      }
+
+      const metaTagsCount = [...html.matchAll(/<meta\b[^>]*>/gi)].length;
+      return {
+        htmlFile: candidate,
+        externalScripts,
+        inlineScriptCount,
+        fontLinks: [...new Set(fontLinks)],
+        metaTagsCount,
+      };
+    } catch {
+      // Try next candidate
+    }
+  }
+  return {
+    externalScripts: [],
+    inlineScriptCount: 0,
+    fontLinks: [],
+    metaTagsCount: 0,
+  };
+}
+
+async function detectPathAliases(root: string): Promise<string[]> {
+  for (const cfgFile of ["tsconfig.json", "jsconfig.json"]) {
+    try {
+      const raw = await readFile(join(root, cfgFile), "utf8");
+      const parsed = ts.parseConfigFileTextToJson(cfgFile, raw);
+      const paths = (
+        parsed.config as { compilerOptions?: { paths?: Record<string, unknown> } } | undefined
+      )?.compilerOptions?.paths;
+      if (paths && typeof paths === "object") {
+        return Object.keys(paths).sort();
+      }
+    } catch {
+      // Ignore invalid/missing config
+    }
+  }
+  return [];
+}
+
+const BROWSER_GLOBAL_RE = /\b(window|document|localStorage|sessionStorage)\b/;
+
+function findTopLevelBrowserReads(
+  rel: string,
+  content: string,
+): { file: string; line: number; symbol: string }[] {
+  if (!BROWSER_GLOBAL_RE.test(content)) return [];
+  const sf = ts.createSourceFile(
+    rel,
+    content,
+    ts.ScriptTarget.Latest,
+    true,
+    rel.endsWith(".tsx") || rel.endsWith(".jsx") || rel.endsWith(".js")
+      ? ts.ScriptKind.JSX
+      : ts.ScriptKind.TS,
+  );
+  const hits: { file: string; line: number; symbol: string }[] = [];
+  const seen = new Set<string>();
+
+  function isTypeofBrowserGuard(cond: ts.Expression): boolean {
+    const text = cond.getText(sf);
+    return /\btypeof\s+(?:window|document|localStorage|sessionStorage)\s*!==?\s*["']undefined["']/.test(
+      text,
+    );
+  }
+
+  function visitTopLevel(node: ts.Node): void {
+    // Do not descend into function/class/method/arrow bodies (only module-scope execution)
+    if (
+      ts.isFunctionDeclaration(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isArrowFunction(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isClassDeclaration(node)
+    ) {
+      return;
+    }
+    if (ts.isTypeOfExpression(node)) {
+      return;
+    }
+    if (ts.isConditionalExpression(node) && isTypeofBrowserGuard(node.condition)) {
+      visitTopLevel(node.whenFalse);
+      return;
+    }
+    if (ts.isIfStatement(node) && isTypeofBrowserGuard(node.expression)) {
+      if (node.elseStatement) visitTopLevel(node.elseStatement);
+      return;
+    }
+    if (
+      ts.isIdentifier(node) &&
+      (node.text === "window" ||
+        node.text === "document" ||
+        node.text === "localStorage" ||
+        node.text === "sessionStorage")
+    ) {
+      const parent = node.parent;
+      // Ignore property name in foo.window / obj.document
+      if (ts.isPropertyAccessExpression(parent) && parent.name === node) {
+        return;
+      }
+      if (ts.isPropertyAssignment(parent) && parent.name === node) {
+        return;
+      }
+      const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+      const key = `${String(line)}:${node.text}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        hits.push({ file: rel, line, symbol: node.text });
+      }
+      return;
+    }
+    ts.forEachChild(node, visitTopLevel);
+  }
+
+  for (const stmt of sf.statements) {
+    visitTopLevel(stmt);
+  }
+  return hits;
+}
+
 export async function analyzeProjectArchitecture(
   projectRoot: string,
 ): Promise<ProjectArchitectureSummary> {
@@ -436,6 +626,20 @@ export async function analyzeProjectArchitecture(
   const connectHocFiles: string[] = [];
   const browserOnlyDynamicFiles: string[] = [];
   const legacyBundlerPatterns: { file: string; pattern: string }[] = [];
+
+  const protectedRoutesSet = new Set<string>();
+  const authStorageKeysSet = new Set<string>();
+  const loginRedirectsSet = new Set<string>();
+  const serverEntryFilesSet = new Set<string>();
+  const proxyTargetsSet = new Set<string>();
+  const expressRoutes: { method: string; path: string; file: string }[] = [];
+  const htmlTemplateInjectionsSet = new Set<string>();
+  const storeSingletons: string[] = [];
+  const topLevelBrowserReads: { file: string; line: number; symbol: string }[] = [];
+  const nonLayoutGlobalCss: string[] = [];
+  const webpackTildeImports: { file: string; specifier: string }[] = [];
+  const requireAssetCalls: { file: string; specifier: string }[] = [];
+  const rawImgTagFiles: string[] = [];
 
   for (const file of files) {
     const rel = relative(root, file).replace(/\\/g, "/");
@@ -554,6 +758,11 @@ export async function analyzeProjectArchitecture(
         file: rel,
         detail: `Uses ${guardMatch[1]} wrapper for protected navigation.`,
       });
+      for (const pm of content.matchAll(
+        /<(?:PrivateRoute|ProtectedRoute|AuthRoute|RequireAuth)\b[^>]*\bpath=["']([^"']+)["']/g,
+      )) {
+        if (pm[1]) protectedRoutesSet.add(pm[1]);
+      }
     }
     const redirectMatch = /<(?:Redirect|Navigate)\b[^>]*\bto=["']([^"']+)["']/.exec(content);
     if (redirectMatch?.[1]) {
@@ -562,6 +771,85 @@ export async function analyzeProjectArchitecture(
         file: rel,
         detail: `Redirects to "${redirectMatch[1]}".`,
       });
+      if (/login|signin|auth|dashboard/i.test(redirectMatch[1])) {
+        loginRedirectsSet.add(redirectMatch[1]);
+      }
+    }
+    for (const sk of content.matchAll(
+      /(?:localStorage|sessionStorage)\.(?:getItem|setItem)\(\s*["']([^"']+)["']\s*[,)]|Cookies\.get\(\s*["']([^"']+)["']\s*\)/g,
+    )) {
+      const key = sk[1] ?? sk[2];
+      if (key && /token|auth|session|jwt|user|sid/i.test(key)) {
+        authStorageKeysSet.add(key);
+      }
+    }
+
+    // Server & API entrypoints / proxies / Express routes
+    if (
+      rel === "server.js" ||
+      rel.startsWith("server/") ||
+      /\bexpress\s*\(\s*\)/.test(content) ||
+      /\bcreateProxyMiddleware\s*\(/.test(content)
+    ) {
+      serverEntryFilesSet.add(rel);
+      for (const pm of content.matchAll(
+        /\b(?:createProxyMiddleware|proxy)\s*\(\s*(?:["']([^"']+)["']\s*,\s*)?\{[\s\S]{0,200}?\btarget\s*:\s*["']([^"']+)["']/g,
+      )) {
+        const target = pm[2] ?? pm[1];
+        if (target) proxyTargetsSet.add(target);
+      }
+      for (const um of content.matchAll(/\bapp\.use\(\s*["'](\/api[^"']*)["']/g)) {
+        if (um[1]) proxyTargetsSet.add(um[1]);
+      }
+      for (const rm of content.matchAll(
+        /\b(?:app|router)\.(get|post|put|delete|patch|all)\(\s*["']([^"']+)["']/g,
+      )) {
+        const method = rm[1]?.toUpperCase();
+        const routePath = rm[2];
+        if (method && routePath) {
+          expressRoutes.push({ method, path: routePath, file: rel });
+        }
+      }
+      if (/\bres\.render\s*\(/.test(content) || /\bres\.sendFile\s*\(/.test(content)) {
+        htmlTemplateInjectionsSet.add(rel);
+      }
+    }
+
+    // SSR state risks: module-level store singletons & top-level browser global reads
+    if (
+      /\b(?:createStore|configureStore|persistStore)\s*\(/.test(content) &&
+      !/\bfunction\s+makeStore\b|\bconst\s+makeStore\b/.test(content)
+    ) {
+      storeSingletons.push(rel);
+    }
+    const topReads = findTopLevelBrowserReads(rel, content);
+    if (topReads.length > 0) {
+      topLevelBrowserReads.push(...topReads);
+    }
+
+    // CSS & asset patterns
+    if (!rel.startsWith("app/layout") && !rel.startsWith("pages/_app")) {
+      for (const cm of content.matchAll(
+        /import\s+(?:[^"']+\s+from\s+)?["']([^"']+\.(?:css|scss|sass|less))["']/g,
+      )) {
+        const spec = cm[1];
+        if (spec && !/\.module\.(?:css|scss|sass|less)$/i.test(spec)) {
+          nonLayoutGlobalCss.push(`${rel} -> ${spec}`);
+        }
+      }
+    }
+    for (const tm of content.matchAll(
+      /(?:import\s+(?:[^"']*\s+from\s+)?|@import\s+)["'](~[^"']+)["']/g,
+    )) {
+      if (tm[1]) webpackTildeImports.push({ file: rel, specifier: tm[1] });
+    }
+    for (const am of content.matchAll(
+      /\brequire\(\s*["']([^"']+\.(?:png|jpe?g|gif|svg|webp|ico|woff2?|ttf|eot))["']\s*\)/gi,
+    )) {
+      if (am[1]) requireAssetCalls.push({ file: rel, specifier: am[1] });
+    }
+    if (/<img\b/.test(content) && comp.hasJsx) {
+      rawImgTagFiles.push(rel);
     }
 
     if (rel.startsWith("src/") || /\.(jsx|tsx)$/.test(rel) || content.includes("react")) {
@@ -579,10 +867,13 @@ export async function analyzeProjectArchitecture(
     }
   }
 
-  const [missingTypesPackages, envKeyRenameNeeded] = await Promise.all([
-    detectMissingTypesPackages(root),
-    detectLegacyEnvKeys(root),
-  ]);
+  const [missingTypesPackages, envKeyRenameNeeded, htmlScriptsAndHead, pathAliases] =
+    await Promise.all([
+      detectMissingTypesPackages(root),
+      detectLegacyEnvKeys(root),
+      detectHtmlScriptsAndHead(root),
+      detectPathAliases(root),
+    ]);
 
   const groupBuckets: Record<"(marketing)" | "(auth)" | "(app)", Set<string>> = {
     "(marketing)": new Set<string>(),
@@ -595,6 +886,9 @@ export async function analyzeProjectArchitecture(
   const routeGroups = (["(marketing)", "(auth)", "(app)"] as const)
     .filter((group) => groupBuckets[group].size > 0)
     .map((group) => ({ group, routes: [...groupBuckets[group]].sort() }));
+  for (const appRoute of groupBuckets["(app)"]) {
+    protectedRoutesSet.add(appRoute);
+  }
 
   return {
     entryPoints,
@@ -621,6 +915,29 @@ export async function analyzeProjectArchitecture(
       envKeyRenameNeeded,
       browserOnlyDynamicFiles,
       legacyBundlerPatterns,
+      authAndMiddleware: {
+        protectedRoutes: [...protectedRoutesSet].sort(),
+        authStorageKeys: [...authStorageKeysSet].sort(),
+        loginRedirects: [...loginRedirectsSet].sort(),
+      },
+      serverAndApi: {
+        entryFiles: [...serverEntryFilesSet].sort(),
+        proxyTargets: [...proxyTargetsSet].sort(),
+        expressRoutes,
+        htmlTemplateInjections: [...htmlTemplateInjectionsSet].sort(),
+      },
+      htmlScriptsAndHead,
+      ssrStateRisks: {
+        storeSingletons: [...new Set(storeSingletons)].sort(),
+        topLevelBrowserReads,
+      },
+      cssAndAssets: {
+        nonLayoutGlobalCss: [...new Set(nonLayoutGlobalCss)].sort(),
+        webpackTildeImports,
+        requireAssetCalls,
+        rawImgTagFiles: [...new Set(rawImgTagFiles)].sort(),
+        pathAliases,
+      },
     },
   };
 }
