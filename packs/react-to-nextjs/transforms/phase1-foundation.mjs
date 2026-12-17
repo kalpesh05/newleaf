@@ -624,11 +624,29 @@ if (useTs) {
     }
   }
 
+  const planJsonPath = join(projectRoot, ".newleaf", "plan.json");
+  if (await exists(planJsonPath)) {
+    try {
+      const planData = JSON.parse(await readFile(planJsonPath, "utf8"));
+      const wg = planData?.tsReadiness?.windowGlobals;
+      if (Array.isArray(wg)) {
+        for (const g of wg) {
+          if (typeof g === "string" && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(g)) {
+            detectedGlobals.add(g);
+          }
+        }
+      }
+    } catch {
+      // Ignore invalid plan.json
+    }
+  }
+
   const globalDtsPath = join(typesDir, "global.d.ts");
   if (!(await exists(globalDtsPath))) {
-    const windowMembers = [...detectedGlobals]
-      .sort()
-      .map((g) => `    ${g}?: unknown;`)
+    const sortedGlobals = [...detectedGlobals].sort();
+    const windowMembers = sortedGlobals.map((g) => `    ${g}?: unknown;`).join("\n");
+    const ambientVars = sortedGlobals
+      .map((g) => `  // eslint-disable-next-line no-var\n  var ${g}: any;`)
       .join("\n");
     await writeFile(
       globalDtsPath,
@@ -640,6 +658,7 @@ if (useTs) {
         "  interface Window {",
         windowMembers || "    [key: string]: unknown;",
         "  }",
+        ...(ambientVars ? [ambientVars] : []),
         "}",
         "",
       ].join("\n"),

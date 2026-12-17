@@ -300,40 +300,6 @@ function transformClientAndEnv(source, relPath = "", externalGlobals = []) {
   if (!hasUseClient && CLIENT_SIGNALS.test(out)) {
     out = `"use client";\n\n${out}`;
   }
-  // 4. Repair suspect non-ref expressions in ref={...Id / *.id} (prevents React #284 at runtime)
-  const fixedRefs = out.replace(
-    /\bref=\{([A-Za-z_$][\w$.]*(?:\?\.[A-Za-z_$][\w$]*)*)\}/g,
-    (full, expr) => {
-      const tail = expr.split(/[.?]+/).pop() || "";
-      if (/(?:Id|_id)$|^id$/.test(tail)) {
-        console.log(`[newleaf] Replaced suspect non-ref 'ref={${expr}}' with data-ref-id in ${relPath}`);
-        return `data-ref-id={${expr}}`;
-      }
-      return full;
-    },
-  );
-  out = fixedRefs;
-
-  // 5. Strip legacy webpack ~ tilde prefix from CSS/SCSS/LESS imports
-  const fixedTildeCss = out.replace(
-    /^([ \t]*import\s+(?:[^"'\n]+\s+from\s+)?)(["'])~([^"'\n]+\.(?:css|scss|sass|less))\2/gm,
-    (_, prefix, quote, spec) => {
-      console.log(`[newleaf] Stripped webpack ~ prefix in ${relPath}: ${spec}`);
-      return `${prefix}${quote}${spec}${quote}`;
-    },
-  );
-  out = fixedTildeCss;
-
-  // 6. Convert top-level const x = require("./asset.png|svg|...") to ES import
-  const fixedRequireAssets = out.replace(
-    /^([ \t]*)(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\(\s*(["'])(\.[^"'\n]+\.(?:png|jpe?g|gif|svg|webp|ico))\3\s*\);?/gm,
-    (_, indent, varName, quote, spec) => {
-      if (indent.length > 0) return _;
-      console.log(`[newleaf] Converted require(${spec}) to ES import in ${relPath}`);
-      return `import ${varName} from ${quote}${spec}${quote};`;
-    },
-  );
-  out = fixedRequireAssets;
 
   return out;
 }
@@ -875,40 +841,17 @@ function enhanceTypeScriptSource(source, relPath) {
     out = out.replace(/^\n+/, "").replace(/\n{3,}/g, "\n\n");
   }
 
-  // 4. Repair suspect non-ref expressions in ref={...Id / *.id} (prevents React #284 at runtime)
-  const fixedRefs = out.replace(
-    /\bref=\{([A-Za-z_$][\w$.]*(?:\?\.[A-Za-z_$][\w$]*)*)\}/g,
-    (full, expr) => {
-      const tail = expr.split(/[.?]+/).pop() || "";
-      if (/(?:Id|_id)$|^id$/.test(tail)) {
-        console.log(`[newleaf] Replaced suspect non-ref 'ref={${expr}}' with data-ref-id in ${relPath}`);
-        return `data-ref-id={${expr}}`;
-      }
-      return full;
-    },
-  );
-  out = fixedRefs;
-
-  // 5. Strip legacy webpack ~ tilde prefix from CSS/SCSS/LESS imports
-  const fixedTildeCss = out.replace(
-    /^([ \t]*import\s+(?:[^"'\n]+\s+from\s+)?)(["'])~([^"'\n]+\.(?:css|scss|sass|less))\2/gm,
-    (_, prefix, quote, spec) => {
-      console.log(`[newleaf] Stripped webpack ~ prefix in ${relPath}: ${spec}`);
-      return `${prefix}${quote}${spec}${quote}`;
-    },
-  );
-  out = fixedTildeCss;
-
-  // 6. Convert top-level const x = require("./asset.png|svg|...") to ES import
-  const fixedRequireAssets = out.replace(
-    /^([ \t]*)(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\(\s*(["'])(\.[^"'\n]+\.(?:png|jpe?g|gif|svg|webp|ico))\3\s*\);?/gm,
-    (_, indent, varName, quote, spec) => {
-      if (indent.length > 0) return _;
-      console.log(`[newleaf] Converted require(${spec}) to ES import in ${relPath}`);
-      return `import ${varName} from ${quote}${spec}${quote};`;
-    },
-  );
-  out = fixedRequireAssets;
+  // Normalize react-toastify autoClose: true -> 5000 and position literals -> as const
+  if (/react-toastify/.test(out)) {
+    out = out.replace(
+      /(\b(?:toastConfig|toastOptions)\b[\s\S]{0,200}?)\bautoClose\s*:\s*true\b/g,
+      "$1autoClose: 5000",
+    );
+    out = out.replace(
+      /(\b(?:toastConfig|toastOptions)\b[\s\S]{0,200}?\bposition\s*:\s*["'](?:top-left|top-right|top-center|bottom-left|bottom-right|bottom-center)["'])(?!\s+as\s+const)/g,
+      "$1 as const",
+    );
+  }
 
   return out;
 }

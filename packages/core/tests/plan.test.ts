@@ -12,6 +12,7 @@ import {
   renderPlanTerminal,
   runCommand,
   runPlan,
+  runRouteSmokeCheck,
   selectSafeTarget,
   type DependencyInfo,
   type EndOfLifeClient,
@@ -2722,6 +2723,85 @@ describe("planner", () => {
       expect(mwTs).toContain('const LOGIN_ROUTE = "/signin";');
       expect(mwTs).toContain('"/pricing"');
       expect(mwTs).toContain("AUTH_COOKIE_NAME=auth_token");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("v58 Milestone 4: emits ambient global.d.ts vars from plan, fixes react-toastify ToastOptions, and verifies route smoke check", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v58-m4-"));
+    const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    try {
+      await mkdir(join(dir, ".newleaf"), { recursive: true });
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "m4-fixture",
+            version: "1.0.0",
+            dependencies: { react: "18.2.0", "react-dom": "18.2.0", "react-toastify": "10.0.0" },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(
+        join(dir, ".newleaf", "plan.json"),
+        JSON.stringify({ tsReadiness: { windowGlobals: ["Gleap", "mixpanel"] } }, null, 2),
+      );
+      await writeFile(
+        join(dir, "src", "notify.js"),
+        [
+          'import { toast } from "react-toastify";',
+          'const toastConfig = { position: "top-right", autoClose: true, closeButton: false };',
+          "export const notify = (msg) => toast.error(msg, toastConfig);",
+        ].join("\n"),
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase1, dir], { cwd: dir, env })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const globalDts = await readFile(join(dir, "src", "types", "global.d.ts"), "utf8");
+      expect(globalDts).toContain("Gleap?: unknown;");
+      expect(globalDts).toContain("var Gleap: any;");
+      expect(globalDts).toContain("var mixpanel: any;");
+
+      const notifyTs = await readFile(join(dir, "src", "notify.ts"), "utf8");
+      expect(notifyTs).toContain("autoClose: 5000");
+      expect(notifyTs).toContain('position: "top-right" as const');
+
+      const okSmoke = await runRouteSmokeCheck({
+        baseUrl: "http://127.0.0.1:3000",
+        routes: ["/", "/login"],
+        fetchImpl: (input) => {
+          const path =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (path.endsWith("/login")) {
+            return Promise.resolve(new Response("<html>Login</html>", { status: 200 }));
+          }
+          return Promise.resolve(new Response("", { status: 307 }));
+        },
+      });
+      expect(okSmoke.passed).toBe(true);
+      expect(okSmoke.checkedRoutes).toBe(2);
+
+      const failSmoke = await runRouteSmokeCheck({
+        baseUrl: "http://127.0.0.1:3000",
+        routes: ["/dashboard", "/broken"],
+        fetchImpl: (input) => {
+          const path =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          if (path.endsWith("/broken")) {
+            return Promise.resolve(new Response("err", { status: 500 }));
+          }
+          return Promise.resolve(new Response('<div id="__next_error__"></div>', { status: 200 }));
+        },
+      });
+      expect(failSmoke.passed).toBe(false);
+      expect(failSmoke.failures).toHaveLength(2);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
