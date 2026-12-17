@@ -623,11 +623,11 @@ export async function splitMonolithicFile(
           const extraParams: string[] = [];
           const extraArgs: string[] = [];
           if (thisInfo.usesProps) {
-            extraParams.push(ext === ".tsx" ? "props: Record<string, unknown>" : "props");
+            extraParams.push(ext === ".tsx" ? "props: Record<string, any>" : "props");
             extraArgs.push("this.props");
           }
           if (thisInfo.usesState) {
-            extraParams.push(ext === ".tsx" ? "state: Record<string, unknown>" : "state");
+            extraParams.push(ext === ".tsx" ? "state: Record<string, any>" : "state");
             extraArgs.push("this.state");
           }
           const origParams = member.parameters.map((p) => source.slice(p.getStart(sf), p.getEnd()));
@@ -730,7 +730,7 @@ export async function splitMonolithicFile(
         const depsParam =
           freeVars.length > 0
             ? ext === ".tsx"
-              ? `{ ${freeVars.join(", ")} }: { ${freeVars.map((v) => `${v}: unknown`).join("; ")} }`
+              ? `{ ${freeVars.join(", ")} }: { ${freeVars.map((v) => `${v}: any`).join("; ")} }`
               : `{ ${freeVars.join(", ")} }`
             : "";
         const allParams = [depsParam, ...origParams].filter(Boolean).join(", ");

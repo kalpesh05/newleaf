@@ -1,5 +1,6 @@
+import { existsSync } from "node:fs";
 import { access, readdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import ts from "typescript";
 
 const SKIP_DIRS = new Set([
@@ -548,9 +549,11 @@ function containsJsxNode(node) {
 
 function inferClassInterfaces(classDecl, compName) {
   const stateTypes = new Map();
+  const initialStateKeys = new Set();
   const propKeys = new Set();
 
-  function addStateType(key, typeStr) {
+  function addStateType(key, typeStr, isInitial = false) {
+    if (isInitial) initialStateKeys.add(key);
     let set = stateTypes.get(key);
     if (!set) {
       set = new Set();
@@ -569,9 +572,9 @@ function inferClassInterfaces(classDecl, compName) {
     ) {
       for (const p of n.initializer.properties) {
         if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name)) {
-          addStateType(p.name.text, inferLiteralTsType(p.initializer));
+          addStateType(p.name.text, inferLiteralTsType(p.initializer), true);
         } else if (ts.isShorthandPropertyAssignment(p)) {
-          addStateType(p.name.text, "any");
+          addStateType(p.name.text, "any", true);
         }
       }
     }
@@ -585,9 +588,9 @@ function inferClassInterfaces(classDecl, compName) {
     ) {
       for (const p of n.right.properties) {
         if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name)) {
-          addStateType(p.name.text, inferLiteralTsType(p.initializer));
+          addStateType(p.name.text, inferLiteralTsType(p.initializer), true);
         } else if (ts.isShorthandPropertyAssignment(p)) {
-          addStateType(p.name.text, "any");
+          addStateType(p.name.text, "any", true);
         }
       }
     }
@@ -627,12 +630,13 @@ function inferClassInterfaces(classDecl, compName) {
   const stateLines = [...stateTypes.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([k, set]) => {
-      const typeStr = set.has("any")
-        ? "any"
-        : set.size > 1 && set.has("unknown")
-          ? "any"
-          : [...set].sort().join(" | ");
-      return `  ${k}: ${typeStr};`;
+      const normalized = [...set].map((t) =>
+        t === "unknown" ? "any" : t === "unknown[]" ? "any[]" : t === "unknown | null" ? "any" : t,
+      );
+      const unique = [...new Set(normalized)];
+      const typeStr = unique.includes("any") ? "any" : unique.sort().join(" | ");
+      const opt = initialStateKeys.has(k) ? "" : "?";
+      return `  ${k}${opt}: ${typeStr};`;
     });
   stateLines.push("  [key: string]: any;");
 
@@ -693,7 +697,10 @@ function enhanceTypeScriptSource(source, relPath) {
   );
   out = out.replace(
     /^(?:const|let|var)\s*\{([^}]+)\}\s*=\s*require\(\s*(["'][^"']+["'])\s*\)\s*;?$/gm,
-    "import {$1} from $2;",
+    (_, bindings, spec) => {
+      const fixedBindings = bindings.replace(/\b([A-Za-z_$][\w$]*)\s*:\s*([A-Za-z_$][\w$]*)\b/g, "$1 as $2");
+      return `import {${fixedBindings}} from ${spec};`;
+    },
   );
   out = out.replace(/^module\.exports\s*=\s*([A-Za-z_$][\w$]*)\s*;?$/gm, "export default $1;");
   out = out.replace(
@@ -703,8 +710,8 @@ function enhanceTypeScriptSource(source, relPath) {
   out = out.replace(/^(?:module\.)?exports\.([A-Za-z_$][\w$]*)\s*=/gm, "export const $1 =");
 
   // 2. Annotate untyped useState(null), useState([]), useRef(null) and inline JSX event handlers
-  out = out.replace(/\buseState\(\s*null\s*\)/g, "useState<unknown | null>(null)");
-  out = out.replace(/\buseState\(\s*\[\s*\]\s*\)/g, "useState<unknown[]>([])");
+  out = out.replace(/\buseState\(\s*null\s*\)/g, "useState<any>(null)");
+  out = out.replace(/\buseState\(\s*\[\s*\]\s*\)/g, "useState<any[]>([])");
   out = out.replace(/\buseRef\(\s*null\s*\)/g, "useRef<HTMLElement | null>(null)");
   out = out.replace(
     /\bonChange=\{\(\s*([A-Za-z_$][\w$]*)\s*\)\s*=>/g,
@@ -1178,10 +1185,10 @@ function enhanceTypeScriptSource(source, relPath) {
   }
 
   // Normalize react-toastify autoClose: true -> 5000 (both config objects and inline toast.* calls) and position literals -> as const
-  if (/react-toastify/.test(out)) {
+  if (/react-toastify|\btoast\.(?:error|success|info|warn|warning)\b/.test(out)) {
     out = out.replace(/\bautoClose\s*:\s*true\b/g, "autoClose: 5000");
     out = out.replace(
-      /(\b(?:toastConfig|toastOptions)\b[\s\S]{0,200}?\bposition\s*:\s*["'](?:top-left|top-right|top-center|bottom-left|bottom-right|bottom-center)["'])(?!\s+as\s+const)/g,
+      /(\b(?:toastConfig|toastOptions|toast\.\w+)\b[\s\S]{0,300}?\bposition\s*:\s*["'](?:top-left|top-right|top-center|bottom-left|bottom-right|bottom-center)["'])(?!\s+as\s+const)/g,
       "$1 as const",
     );
   }
@@ -1246,5 +1253,127 @@ for (let idx = 0; idx < files.length; idx++) {
     if (targetFile !== file && !(await fileExists(targetFile))) {
       await rename(file, targetFile);
     }
+  }
+}
+
+// 4. Cross-file post-rename passes (--ts mode):
+//    a) Rewrite stale relative .js/.jsx import/export specifiers to extensionless when .ts/.tsx exists
+//    b) Ensure CJS->ESM converted modules imported as default also emit `export default { ... }`
+//    c) Collect TS2304 undeclared identifiers via ts.createProgram into newleaf-legacy.d.ts
+if (useTs && ts) {
+  const tsFiles = [];
+  async function collectTsFiles(dir) {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name === "node_modules" || entry.name === ".next" || entry.name === ".git") continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) await collectTsFiles(full);
+      else if (/\.(?:ts|tsx)$/.test(entry.name) && !entry.name.endsWith(".d.ts")) {
+        tsFiles.push(full);
+      }
+    }
+  }
+  await collectTsFiles(projectRoot);
+
+  const defaultImportedTargets = new Set();
+  for (const tf of tsFiles) {
+    let src = await readFile(tf, "utf8");
+    const orig = src;
+    src = src.replace(
+      /(\b(?:from|import)\s*\(?\s*["'])(\.[^"']+)\.(jsx?)(["'])/g,
+      (full, prefix, base, ext, quote) => {
+        const absBase = resolve(dirname(tf), base);
+        if (
+          existsSync(`${absBase}.ts`) ||
+          existsSync(`${absBase}.tsx`) ||
+          existsSync(join(absBase, "index.ts")) ||
+          existsSync(join(absBase, "index.tsx"))
+        ) {
+          return `${prefix}${base}${quote}`;
+        }
+        return full;
+      },
+    );
+    if (src !== orig) {
+      await writeFile(tf, src, "utf8");
+    }
+
+    for (const m of src.matchAll(/^\s*import\s+([A-Za-z_$][\w$]*)\s+from\s+["'](\.[^"']+)["']/gm)) {
+      const spec = m[2];
+      if (!spec) continue;
+      const absBase = resolve(dirname(tf), spec);
+      for (const cand of [
+        absBase,
+        `${absBase}.ts`,
+        `${absBase}.tsx`,
+        join(absBase, "index.ts"),
+        join(absBase, "index.tsx"),
+      ]) {
+        if (existsSync(cand)) {
+          defaultImportedTargets.add(cand);
+          break;
+        }
+      }
+    }
+  }
+
+  for (const targetFile of defaultImportedTargets) {
+    if (!/\.(?:ts|tsx)$/.test(targetFile)) continue;
+    const src = await readFile(targetFile, "utf8");
+    if (/\bexport\s+default\b/.test(src)) continue;
+    const namedExports = new Set();
+    for (const m of src.matchAll(/^export\s+(?:const|let|var|function|async\s+function)\s+([A-Za-z_$][\w$]*)/gm)) {
+      if (m[1]) namedExports.add(m[1]);
+    }
+    for (const m of src.matchAll(/^export\s*\{([^}]+)\}/gm)) {
+      for (const part of m[1].split(",")) {
+        const name = part.trim().split(/\s+as\s+/)[0]?.trim();
+        if (name) namedExports.add(name);
+      }
+    }
+    if (namedExports.size > 0) {
+      const namesList = [...namedExports].join(", ");
+      await writeFile(targetFile, `${src.trimEnd()}\n\nexport default { ${namesList} };\n`, "utf8");
+    }
+  }
+
+  try {
+    const program = ts.createProgram(tsFiles, {
+      allowJs: true,
+      skipLibCheck: true,
+      noEmit: true,
+      jsx: ts.JsxEmit.Preserve,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      target: ts.ScriptTarget.ES2022,
+    });
+    const ts2304Names = new Set();
+    for (const diag of program.getSemanticDiagnostics()) {
+      if (diag.code !== 2304) continue;
+      const msg = ts.flattenDiagnosticMessageText(diag.messageText, "\n");
+      const m = /Cannot find name '([A-Za-z_$][A-Za-z0-9_$]*)'/.exec(msg);
+      if (m?.[1] && !/^(?:React|JSX|require|module|exports|process|Buffer)$/.test(m[1])) {
+        ts2304Names.add(m[1]);
+      }
+    }
+    if (ts2304Names.size > 0) {
+      const legacyDtsPath = join(projectRoot, "newleaf-legacy.d.ts");
+      const existingLegacy = (await fileExists(legacyDtsPath))
+        ? await readFile(legacyDtsPath, "utf8")
+        : "// Auto-generated by NewLeaf for undeclared legacy JS identifiers (TS2304)\n";
+      const additions = [...ts2304Names]
+        .sort()
+        .filter((n) => !new RegExp(`\\bdeclare\\s+var\\s+${n}\\b`).test(existingLegacy))
+        .map((n) => `declare var ${n}: any;`);
+      if (additions.length > 0) {
+        await writeFile(legacyDtsPath, `${existingLegacy.trimEnd()}\n${additions.join("\n")}\n`, "utf8");
+      }
+    }
+  } catch {
+    // TS program optional in environments without full type roots
   }
 }

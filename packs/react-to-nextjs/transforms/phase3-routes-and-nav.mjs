@@ -288,16 +288,17 @@ const sortedRoutes = [...discoveredRoutes].sort((a, b) => {
 });
 
 async function resolveModuleFile(absBase) {
+  const stripped = absBase.replace(/\.(tsx|jsx|ts|js)$/, "");
   const candidates = [
     absBase,
-    `${absBase}.tsx`,
-    `${absBase}.ts`,
-    `${absBase}.jsx`,
-    `${absBase}.js`,
-    join(absBase, "index.tsx"),
-    join(absBase, "index.ts"),
-    join(absBase, "index.jsx"),
-    join(absBase, "index.js"),
+    `${stripped}.tsx`,
+    `${stripped}.ts`,
+    `${stripped}.jsx`,
+    `${stripped}.js`,
+    join(stripped, "index.tsx"),
+    join(stripped, "index.ts"),
+    join(stripped, "index.jsx"),
+    join(stripped, "index.js"),
   ];
   for (const c of candidates) {
     if (await exists(c)) return c;
@@ -722,7 +723,9 @@ if (!(await exists(rootPageTsx)) && !(await exists(rootPageJsx))) {
         const imp = entryImports.get(comp);
         if (!imp || !imp.spec.startsWith(".")) continue;
         const absTarget = resolve(dirname(entryPath), imp.spec);
-        let relFromApp = relative(join(projectRoot, "app"), absTarget).replace(/\\/g, "/");
+        let relFromApp = relative(join(projectRoot, "app"), absTarget)
+          .replace(/\\/g, "/")
+          .replace(/\.(tsx|jsx|ts|js)$/, "");
         if (!relFromApp.startsWith(".")) relFromApp = `./${relFromApp}`;
         const importLine = imp.isDefault
           ? `import ${comp} from "${relFromApp}";`

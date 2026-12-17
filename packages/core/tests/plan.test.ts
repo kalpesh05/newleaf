@@ -2054,8 +2054,8 @@ describe("planner", () => {
       expect(itemTsx).toContain("title: string;");
       expect(itemTsx).toContain("tags: string[];");
       expect(itemTsx).toContain("status?: 'draft' | 'live';");
-      expect(itemTsx).toContain("useState<unknown | null>(null)");
-      expect(itemTsx).toContain("useState<unknown[]>([])");
+      expect(itemTsx).toContain("useState<any>(null)");
+      expect(itemTsx).toContain("useState<any[]>([])");
       expect(itemTsx).toContain("useRef<HTMLElement | null>(null)");
       expect(itemTsx).toContain("export default ItemDetail;");
 
@@ -2343,7 +2343,7 @@ describe("planner", () => {
       expect(panelTsx).toContain("export interface PanelState");
       expect(panelTsx).toContain("open: boolean;");
       expect(panelTsx).toContain("count: number;");
-      expect(panelTsx).toContain("items: unknown[];");
+      expect(panelTsx).toContain("items: any[];");
       expect(panelTsx).toContain("extends React.Component<PanelProps, PanelState>");
       expect(panelTsx).toContain("export interface FilterInputProps");
       expect(panelTsx).toContain("limit?: number;");

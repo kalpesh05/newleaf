@@ -413,6 +413,15 @@ if ((await exists(join(projectRoot, ".env"))) && !(await exists(join(projectRoot
 // 3. Align or scaffold tsconfig.json for Next.js App Router
 const tsconfigPath = join(projectRoot, "tsconfig.json");
 const tsconfig = await readJson(tsconfigPath);
+const discoveredSourceRoots = [];
+for (const candidateRoot of ["src", "account", "pages", "components", "lib", "utils", "hooks", "store", "helpers"]) {
+  if (await exists(join(projectRoot, candidateRoot))) {
+    discoveredSourceRoots.push(candidateRoot);
+  }
+}
+if (discoveredSourceRoots.length === 0) discoveredSourceRoots.push("src");
+const dynamicSourceIncludes = discoveredSourceRoots.flatMap((r) => [`${r}/**/*.ts`, `${r}/**/*.tsx`]);
+
 if (useTs && !tsconfig) {
   await writeFile(
     tsconfigPath,
@@ -437,10 +446,11 @@ if (useTs && !tsconfig) {
         },
         include: [
           "next-env.d.ts",
+          "global.d.ts",
+          "newleaf-legacy.d.ts",
           "app/**/*.ts",
           "app/**/*.tsx",
-          "src/**/*.ts",
-          "src/**/*.tsx",
+          ...dynamicSourceIncludes,
           ".next/types/**/*.ts",
         ],
         exclude: ["node_modules", "webpack", "server.js"],
@@ -460,6 +470,10 @@ if (useTs && !tsconfig) {
     co.jsx = "preserve";
     tsChanged = true;
   }
+  if (co.moduleResolution !== "bundler") {
+    co.moduleResolution = "bundler";
+    tsChanged = true;
+  }
   const plugins = Array.isArray(co.plugins) ? co.plugins : [];
   if (!plugins.some((p) => p && p.name === "next")) {
     plugins.push({ name: "next" });
@@ -467,9 +481,13 @@ if (useTs && !tsconfig) {
     tsChanged = true;
   }
   tsconfig.compilerOptions = co;
-  if (Array.isArray(tsconfig.include) && !tsconfig.include.includes(".next/types/**/*.ts")) {
-    tsconfig.include.push(".next/types/**/*.ts");
-    tsChanged = true;
+  if (Array.isArray(tsconfig.include)) {
+    for (const inc of ["next-env.d.ts", "global.d.ts", "newleaf-legacy.d.ts", ...dynamicSourceIncludes, ".next/types/**/*.ts"]) {
+      if (!tsconfig.include.includes(inc)) {
+        tsconfig.include.push(inc);
+        tsChanged = true;
+      }
+    }
   }
   if (tsChanged) {
     await writeFile(tsconfigPath, `${JSON.stringify(tsconfig, null, 2)}\n`, "utf8");
@@ -553,7 +571,9 @@ if (useTs) {
       else if (/\.(?:js|jsx|ts|tsx)$/.test(entry.name)) globalSrcFiles.push(full);
     }
   }
-  await walkForGlobals(join(projectRoot, "src"));
+  for (const srcRoot of discoveredSourceRoots) {
+    await walkForGlobals(join(projectRoot, srcRoot));
+  }
   const knownSdks = ["Gleap", "gist", "mixpanel", "gtag", "dataLayer", "Intercom", "Stripe", "FB"];
   for (const f of globalSrcFiles) {
     try {

@@ -532,7 +532,7 @@ ${padding}
     const classSections = await readFile(join(root, "src", "ClassPanel.sections.tsx"), "utf8");
     const classParent = await readFile(join(root, "src", "ClassPanel.tsx"), "utf8");
     expect(classSections).toContain(
-      "export function renderSummary(props: Record<string, unknown>, state: Record<string, unknown>, prefix: string)",
+      "export function renderSummary(props: Record<string, any>, state: Record<string, any>, prefix: string)",
     );
     expect(classSections).not.toContain("renderMutator");
     expect(classParent).toContain('renderSummary(this.props, this.state, "Info")');
