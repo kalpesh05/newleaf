@@ -2570,4 +2570,69 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("v56 Milestone 2: preserves font links + next/script in layout, repairs suspect ref={...Id}, strips ~ CSS, and converts require(asset)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-v56-m2-"));
+    const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    try {
+      await mkdir(join(dir, "public"), { recursive: true });
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "m2-fixture",
+            version: "1.0.0",
+            dependencies: { react: "18.2.0", "react-dom": "18.2.0" },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(
+        join(dir, "public", "index.html"),
+        [
+          "<!doctype html>",
+          "<html><head>",
+          "<title>M2 App</title>",
+          '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter&display=swap" />',
+          '<script src="https://cdn.example.com/sdk.js"></script>',
+          "</head><body><div id='root'></div></body></html>",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(dir, "src", "Widget.jsx"),
+        [
+          'import React, { useRef } from "react";',
+          'import "~antd/dist/antd.css";',
+          'const logo = require("./logo.png");',
+          "export function Widget({ rowData }) {",
+          "  const inputRef = useRef(null);",
+          '  return <div ref={rowData.rowId}><input ref={inputRef} /><img src={logo} alt="x" /></div>;',
+          "}",
+        ].join("\n"),
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase1, dir], { cwd: dir, env })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const layout = await readFile(join(dir, "app", "layout.tsx"), "utf8");
+      expect(layout).toContain('import Script from "next/script";');
+      expect(layout).toContain('src="https://cdn.example.com/sdk.js"');
+      expect(layout).toContain(
+        '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter&display=swap" />',
+      );
+
+      const widget = await readFile(join(dir, "src", "Widget.tsx"), "utf8");
+      expect(widget).toContain('import "antd/dist/antd.css";');
+      expect(widget).not.toContain("~antd");
+      expect(widget).toContain('import logo from "./logo.png";');
+      expect(widget).toContain("data-ref-id={rowData.rowId}");
+      expect(widget).toContain("ref={inputRef}");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

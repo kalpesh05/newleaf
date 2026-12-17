@@ -681,6 +681,8 @@ let pageTitle = "Migrated Next.js App";
 let pageDescription = "Migrated from React SPA to Next.js App Router";
 const externalScriptSrcs = [];
 const seenScripts = new Set();
+const fontLinkHrefs = [];
+const seenFontLinks = new Set();
 
 function extractShellMetadataAndScripts(html) {
   const titleMatch = /<title>([^<]+)<\/title>/i.exec(html);
@@ -702,6 +704,18 @@ function extractShellMetadataAndScripts(html) {
     if (src && !src.includes("<%") && !seenScripts.has(src)) {
       seenScripts.add(src);
       externalScriptSrcs.push(src);
+    }
+  }
+  for (const m of html.matchAll(/<link\b[^>]*\bhref=["'](https?:\/\/[^"']+)["'][^>]*>/gi)) {
+    const href = m[1]?.trim();
+    if (
+      href &&
+      !href.includes("<%") &&
+      /fonts\.googleapis|fonts\.gstatic|use\.typekit/i.test(href) &&
+      !seenFontLinks.has(href)
+    ) {
+      seenFontLinks.add(href);
+      fontLinkHrefs.push(href);
     }
   }
 }
@@ -870,17 +884,21 @@ if (!(await exists(join(appDir, "layout.tsx"))) && !(await exists(join(appDir, "
     externalScriptSrcs.length > 0
       ? `\n${externalScriptSrcs.map((src) => `        <Script src=${JSON.stringify(src)} strategy="afterInteractive" />`).join("\n")}`
       : "";
+  const headSection =
+    fontLinkHrefs.length > 0
+      ? `      <head>\n${fontLinkHrefs.map((href) => `        <link rel="stylesheet" href=${JSON.stringify(href)} />`).join("\n")}\n      </head>\n`
+      : "";
 
   if (isTs) {
     await writeFile(
       join(appDir, "layout.tsx"),
-      `import type { Metadata } from "next";\nimport type { ReactNode } from "react";\n${scriptImport}${providersImport}${cssBlock}\nexport const dynamic = "force-dynamic";\n\nexport const metadata: Metadata = {\n  title: ${JSON.stringify(pageTitle)},\n  description: ${JSON.stringify(pageDescription)},\n};\n\nexport default function RootLayout({ children }: { children: ReactNode }) {\n  return (\n    <html lang="en">\n      <body>${bodyChildren}${scriptTags}</body>\n    </html>\n  );\n}\n`,
+      `import type { Metadata } from "next";\nimport type { ReactNode } from "react";\n${scriptImport}${providersImport}${cssBlock}\nexport const dynamic = "force-dynamic";\n\nexport const metadata: Metadata = {\n  title: ${JSON.stringify(pageTitle)},\n  description: ${JSON.stringify(pageDescription)},\n};\n\nexport default function RootLayout({ children }: { children: ReactNode }) {\n  return (\n    <html lang="en">\n${headSection}      <body>${bodyChildren}${scriptTags}</body>\n    </html>\n  );\n}\n`,
       "utf8",
     );
   } else {
     await writeFile(
       join(appDir, "layout.jsx"),
-      `${scriptImport}${providersImport}${cssBlock}export const dynamic = "force-dynamic";\n\nexport const metadata = {\n  title: ${JSON.stringify(pageTitle)},\n  description: ${JSON.stringify(pageDescription)},\n};\n\nexport default function RootLayout({ children }) {\n  return (\n    <html lang="en">\n      <body>${bodyChildren}${scriptTags}</body>\n    </html>\n  );\n}\n`,
+      `${scriptImport}${providersImport}${cssBlock}export const dynamic = "force-dynamic";\n\nexport const metadata = {\n  title: ${JSON.stringify(pageTitle)},\n  description: ${JSON.stringify(pageDescription)},\n};\n\nexport default function RootLayout({ children }) {\n  return (\n    <html lang="en">\n${headSection}      <body>${bodyChildren}${scriptTags}</body>\n    </html>\n  );\n}\n`,
       "utf8",
     );
   }
