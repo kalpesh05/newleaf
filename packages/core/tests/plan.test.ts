@@ -3257,4 +3257,153 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("Milestone 2: detects transitive eslint@6.8.0 and legacy .eslintrc in Next.js planning", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-m2-eslint-"));
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "cra-transitive-eslint",
+            version: "1.0.0",
+            dependencies: { react: "^17.0.2", "react-dom": "^17.0.2", "react-scripts": "4.0.3" },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify(
+          {
+            name: "cra-transitive-eslint",
+            version: "1.0.0",
+            lockfileVersion: 3,
+            packages: {
+              "": { dependencies: { react: "^17.0.2", "react-scripts": "4.0.3" } },
+              "node_modules/eslint": { version: "6.8.0" },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(join(dir, ".eslintrc.json"), "{}\n");
+      await writeFile(join(dir, "src", "index.js"), "console.log('hi');\n");
+
+      const plan = await runPlan({
+        projectRoot: dir,
+        targets: ["nextjs"],
+        packDirs: [PACKS_DIR],
+        scanOptions: {
+          offline: true,
+          registryClient: { getPackageSummary: () => Promise.resolve(undefined) },
+          osvClient: { queryBatch: () => Promise.resolve(new Map()) },
+          eolClient: { getNodeCycles: () => Promise.resolve([]) },
+        },
+        writePlan: false,
+      });
+
+      const s1Deps = plan.steps[0]?.dependencyChanges ?? [];
+      expect(s1Deps).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "eslint", to: "^8.57.1", action: "add" }),
+          expect.objectContaining({ name: "eslint-config-next", to: "^15.5.0", action: "add" }),
+        ]),
+      );
+      expect(plan.dependencyAudit?.some((d) => d.name === "eslint" && d.current === "6.8.0")).toBe(
+        true,
+      );
+      expect(plan.warnings.some((w) => w.includes(".eslintrc.json"))).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Milestone 2: flags bidirectional ERESOLVE peer conflicts for legacy packages against target upgrades", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-m2-peer-"));
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "legacy-peer-app",
+            version: "1.0.0",
+            dependencies: {
+              react: "^17.0.2",
+              "react-stripe-elements": "2.0.1",
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify(
+          {
+            name: "legacy-peer-app",
+            version: "1.0.0",
+            lockfileVersion: 3,
+            packages: {
+              "": { dependencies: { react: "^17.0.2", "react-stripe-elements": "2.0.1" } },
+              "node_modules/react": { version: "17.0.2" },
+              "node_modules/react-stripe-elements": { version: "2.0.1" },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(join(dir, "src", "index.js"), "console.log('hi');\n");
+
+      const plan = await runPlan({
+        projectRoot: dir,
+        targets: ["react@19"],
+        packDirs: [PACKS_DIR],
+        scanOptions: {
+          offline: true,
+          registryClient: {
+            getPackageSummary: (name) => {
+              if (name === "react-stripe-elements") {
+                return Promise.resolve({
+                  name: "react-stripe-elements",
+                  latest: "2.0.1",
+                  peers: { react: "^16.0.0" },
+                  hasProvenance: false,
+                  installScripts: [],
+                  maintainersChanged: false,
+                });
+              }
+              if (name === "react") {
+                return Promise.resolve({
+                  name: "react",
+                  latest: "19.0.0",
+                  hasProvenance: false,
+                  installScripts: [],
+                  maintainersChanged: false,
+                });
+              }
+              return Promise.resolve(undefined);
+            },
+          },
+          osvClient: { queryBatch: () => Promise.resolve(new Map()) },
+          eolClient: { getNodeCycles: () => Promise.resolve([]) },
+        },
+        writePlan: false,
+      });
+
+      expect(plan.warnings.some((w) => w.includes("react-stripe-elements@2.0.1"))).toBe(true);
+      expect(
+        plan.dependencyAudit?.some(
+          (d) => d.name === "react-stripe-elements" && d.tier === "peer-conflict",
+        ),
+      ).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

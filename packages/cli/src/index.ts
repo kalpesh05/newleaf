@@ -213,6 +213,11 @@ export function createProgram(): Command {
     )
     .option("--suggest", "Suggest possible upgrade and migration paths", false)
     .option("--offline", "Use cached data only without network requests", false)
+    .option(
+      "--dry-run-resolve",
+      "Run npm --dry-run dependency resolution on planned dependencies",
+      false,
+    )
     .option("--no-write", "Do not write .newleaf/plan.json")
     .action(
       async (
@@ -224,6 +229,7 @@ export function createProgram(): Command {
           safeMajors: boolean;
           suggest: boolean;
           offline: boolean;
+          dryRunResolve: boolean;
           write: boolean;
         },
         cmd: Command,
@@ -260,6 +266,7 @@ export function createProgram(): Command {
             targets: allTargets,
             all: opts.all,
             safeMajorsOnly: opts.safeMajors,
+            dryRunResolve: opts.dryRunResolve,
             scanOptions: {
               offline: opts.offline,
               ...(onProgress !== undefined ? { onProgress } : {}),

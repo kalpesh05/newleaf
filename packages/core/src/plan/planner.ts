@@ -1,8 +1,10 @@
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import semver from "semver";
 import { z } from "zod";
+import { updatePackageJsonDeps } from "../apply/transforms.js";
 import { NewLeafError } from "../errors.js";
 import { loadPacksFromDirs, type LoadedPack } from "../pack/index.js";
 import {
@@ -494,6 +496,16 @@ function buildAllPackageSteps(
             `peer ${peerName}@${peerRange} conflicts with target ${peerName}@${coercedTarget.version}`,
           );
         }
+      }
+    }
+    // Reverse peer check: existing direct/dev dependencies whose peerDependencies conflict with upgrading `dep`
+    for (const existing of directDeps) {
+      if (existing.name === dep.name || !existing.peers) continue;
+      const reqRange = existing.peers[dep.name];
+      if (reqRange && !semver.satisfies(selectedCoerced, reqRange)) {
+        peerConflicts.push(
+          `${existing.name}@${existing.current} requires peer ${dep.name}@${reqRange} (conflicts with ${selectedCoerced.version})`,
+        );
       }
     }
     if (dep.deprecated) {
@@ -1000,19 +1012,97 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
     }
   }
 
-  let dependencyAudit: DependencyAuditItem[] = [];
+  const dependencyAudit: DependencyAuditItem[] = [];
+  const targetPeerVersions = new Map<string, string>();
+  for (const s of steps) {
+    for (const dc of s.dependencyChanges) {
+      if (dc.action !== "remove") {
+        targetPeerVersions.set(dc.name, dc.to);
+      }
+    }
+  }
+
+  // Toolchain & transitive dependency audit (e.g., transitive eslint@6.8.0 in CRA/Next.js 15 migrations)
+  const hasNextjsStep = steps.some(
+    (s) => s.packId === "react-to-nextjs" || s.packId.startsWith("react-to-nextjs:"),
+  );
+  if (hasNextjsStep && steps[0]) {
+    let detectedEslintVersion: string | undefined;
+    const lockEslint = scan.dependencies.find((d) => d.name === "eslint");
+    if (lockEslint) {
+      detectedEslintVersion = lockEslint.current;
+    } else {
+      try {
+        const nmEslintRaw = await readFile(
+          join(root, "node_modules", "eslint", "package.json"),
+          "utf8",
+        );
+        const nmEslint = JSON.parse(nmEslintRaw) as { version?: string };
+        if (nmEslint.version) detectedEslintVersion = nmEslint.version;
+      } catch {
+        // node_modules/eslint not present
+      }
+    }
+
+    const eslintCoerced = detectedEslintVersion ? semver.coerce(detectedEslintVersion) : null;
+    if (eslintCoerced && semver.major(eslintCoerced) < 8) {
+      const foundationStep = steps[0];
+      if (!foundationStep.dependencyChanges.some((d) => d.name === "eslint")) {
+        foundationStep.dependencyChanges.push(
+          { name: "eslint", to: "^8.57.1", action: "add", section: "devDependencies" },
+          { name: "eslint-config-next", to: "^15.5.0", action: "add", section: "devDependencies" },
+        );
+        targetPeerVersions.set("eslint", "^8.57.1");
+        targetPeerVersions.set("eslint-config-next", "^15.5.0");
+      }
+      const alt = suggestAlternativePackage("eslint", eslintCoerced.version, packs);
+      dependencyAudit.push({
+        name: "eslint",
+        current: eslintCoerced.version,
+        target: "8.57.1",
+        tier: "pack-backed",
+        reason: `Next.js 15 requires ESLint >= 8 (detected ${lockEslint?.kind ?? "installed"} eslint@${eslintCoerced.version}).`,
+        ...(alt ? { alternative: alt } : {}),
+      });
+    }
+
+    const legacyEslintConfigs = [".eslintrc", ".eslintrc.js", ".eslintrc.json", ".eslintrc.yml"];
+    const foundLegacyConfigs = legacyEslintConfigs.filter((f) => existsSync(join(root, f)));
+    if (foundLegacyConfigs.length > 0) {
+      warnings.push(
+        `Legacy ESLint config detected (${foundLegacyConfigs.join(", ")}); verify compatibility with eslint@^8.57.1 and eslint-config-next.`,
+      );
+    }
+  }
+
+  // Reverse peer check against all planned target versions (catches legacy packages conflicting with pack/target upgrades)
+  for (const existing of scan.dependencies) {
+    if ((existing.kind !== "dep" && existing.kind !== "dev") || !existing.peers) continue;
+    for (const [peerName, peerRange] of Object.entries(existing.peers)) {
+      const targetVerRaw = targetPeerVersions.get(peerName);
+      const targetVer = targetVerRaw ? semver.coerce(targetVerRaw) : null;
+      if (targetVer && !semver.satisfies(targetVer, peerRange)) {
+        const conflictMsg = `Potential ERESOLVE peer conflict: ${existing.name}@${existing.current} requires ${peerName}@${peerRange}, but plan targets ${peerName}@${targetVer.version}.`;
+        warnings.push(conflictMsg);
+        if (!dependencyAudit.some((d) => d.name === existing.name)) {
+          dependencyAudit.push({
+            name: existing.name,
+            current: existing.current,
+            target: existing.latest,
+            tier: "peer-conflict",
+            reason: conflictMsg,
+          });
+        }
+      }
+    }
+  }
+
   if (options.all) {
     const policy = options.scanOptions?.config?.policy ?? {
       minReleaseAgeDays: 7,
       allowYoungIfSecurityFix: true,
       requireProvenance: false,
     };
-    const targetPeerVersions = new Map<string, string>();
-    for (const s of steps) {
-      for (const dc of s.dependencyChanges) {
-        targetPeerVersions.set(dc.name, dc.to);
-      }
-    }
     const allResult = buildAllPackageSteps(
       scan,
       packs,
@@ -1024,15 +1114,37 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
     );
     steps.push(...allResult.steps);
     warnings.push(...allResult.warnings);
-    dependencyAudit = allResult.dependencyAudit;
+    for (const item of allResult.dependencyAudit) {
+      const idx = dependencyAudit.findIndex((d) => d.name === item.name);
+      const existingItem = dependencyAudit[idx];
+      if (!existingItem) {
+        dependencyAudit.push(item);
+      } else if (item.alternative && !existingItem.alternative) {
+        dependencyAudit[idx] = { ...existingItem, alternative: item.alternative };
+      }
+    }
   }
 
   if (options.dryRunResolve && scan.project.packageManager === "npm") {
-    const dryRes = await runCommand("npm", ["install", "--package-lock-only", "--dry-run"], {
-      cwd: root,
-    });
-    if (dryRes.exitCode !== 0) {
-      warnings.push(`Dry-run dependency resolution reported issues: ${dryRes.stderr.trim()}`);
+    const allPlannedChanges = steps.flatMap((s) => s.dependencyChanges);
+    if (allPlannedChanges.length > 0 && existsSync(join(root, "package.json"))) {
+      const tempDir = await mkdtemp(join(tmpdir(), "newleaf-dry-resolve-"));
+      try {
+        await cp(join(root, "package.json"), join(tempDir, "package.json"));
+        if (existsSync(join(root, "package-lock.json"))) {
+          await cp(join(root, "package-lock.json"), join(tempDir, "package-lock.json"));
+        }
+        await updatePackageJsonDeps(tempDir, allPlannedChanges);
+        const dryRes = await runCommand("npm", ["install", "--package-lock-only", "--dry-run"], {
+          cwd: tempDir,
+        });
+        if (dryRes.exitCode !== 0) {
+          const errDetail = `${dryRes.stderr}\n${dryRes.stdout}`.trim().slice(0, 500);
+          warnings.push(`Dry-run dependency resolution reported issues: ${errDetail}`);
+        }
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
     }
   }
 
