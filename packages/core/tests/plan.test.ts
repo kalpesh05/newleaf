@@ -3585,6 +3585,9 @@ describe("planner", () => {
           "  const [meta, setMeta] = useState({});",
           "  let opts = {};",
           "  const rows = [];",
+          "  const emptyObjCheck = Object.keys(opts) == 0;",
+          "  const diffMs = new Date(2026, 0, 2) - new Date(2026, 0, 1);",
+          "  const arrOrEmpty = [1] || [];",
           "  const cfg = { color: 'red', size: 1, color: 'blue' };",
           "  const check = () => new Promise((resolve) => { resolve(); });",
           "  const go = () => { window.location = '/next'; };",
@@ -3621,6 +3624,9 @@ describe("planner", () => {
       expect(tsx).toContain("useState<Record<string, any>>({})");
       expect(tsx).toContain("let opts: Record<string, any> = {};");
       expect(tsx).toContain("const rows: any[] = [];");
+      expect(tsx).toContain("Object.keys(opts).length === 0");
+      expect(tsx).toContain("+new Date(2026, 0, 2) - +new Date(2026, 0, 1)");
+      expect(tsx).toContain("const arrOrEmpty = [1];");
       expect(tsx).toContain("new Promise<any | void>");
       expect(tsx).toContain("resolve(undefined)");
       expect(tsx).toContain("window.location.href = '/next'");

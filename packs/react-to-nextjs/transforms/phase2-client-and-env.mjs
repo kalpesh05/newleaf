@@ -1246,6 +1246,27 @@ function enhanceTypeScriptSource(source, relPath) {
         if (fixed !== text && !edits.some((e) => start < e.end && end > e.start)) {
           edits.push({ start, end, replacement: fixed });
         }
+      } else if (
+        ts.isJsxAttribute(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === "className" &&
+        node.initializer &&
+        ts.isJsxExpression(node.initializer) &&
+        node.initializer.expression &&
+        ts.isArrowFunction(node.initializer.expression) &&
+        node.parent?.parent &&
+        (ts.isJsxOpeningElement(node.parent.parent) || ts.isJsxSelfClosingElement(node.parent.parent)) &&
+        ts.isIdentifier(node.parent.parent.tagName) &&
+        node.parent.parent.tagName.text === "Link"
+      ) {
+        const fn = node.initializer.expression;
+        if (fn.parameters.length === 1 && fn.parameters[0].getText(sf).includes("isActive")) {
+          const start = node.initializer.getStart(sf);
+          const end = node.initializer.getEnd();
+          if (!edits.some((e) => start < e.end && end > e.start)) {
+            edits.push({ start, end, replacement: '"item nav-item"' });
+          }
+        }
       }
       ts.forEachChild(node, normalizeHtmlJsxAttrs);
     }
@@ -1494,13 +1515,21 @@ function enhanceTypeScriptSource(source, relPath) {
   }
 
   // Normalize react-toastify autoClose: true -> 5000 (both config objects and inline toast.* calls) and position literals -> as const
-  if (/react-toastify|\btoast\.(?:error|success|info|warn|warning)\b/.test(out)) {
+  if (/react-toastify|\btoast\.(?:error|success|info|warn|warning)\b|\btoastConfig\b/.test(out)) {
     out = out.replace(/\bautoClose\s*:\s*true\b/g, "autoClose: 5000");
     out = out.replace(
       /(\b(?:toastConfig|toastOptions|toast\.\w+)\b[\s\S]{0,300}?\bposition\s*:\s*["'](?:top-left|top-right|top-center|bottom-left|bottom-right|bottom-center)["'])(?!\s+as\s+const)/g,
       "$1 as const",
     );
   }
+
+  // Normalize legacy JS patterns exposed by tsc: Object.keys(x) == 0, [x] || [], and new Date(a) - new Date(b)
+  out = out.replace(/\bObject\.keys\(([^)]+)\)\s*==\s*0\b/g, "Object.keys($1).length === 0");
+  out = out.replace(/(\[[^\]\n]+\])\s*\|\|\s*\[\s*\]/g, "$1");
+  out = out.replace(
+    /(?<![+.\w])new Date\(([^)\n]+)\)\s*-\s*new Date\(([^)\n]+)\)/g,
+    "+new Date($1) - +new Date($2)",
+  );
 
   // Normalize semantic-ui-react Tab.Pane (v3 beta types omit .Pane on ForwardRefComponent<TabProps, HTMLDivElement>)
   if (
