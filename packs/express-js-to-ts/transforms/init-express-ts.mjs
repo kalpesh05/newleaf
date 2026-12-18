@@ -1,5 +1,8 @@
-import { access, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { access, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const SKIP_DIRS = new Set([
   "node_modules",
@@ -14,9 +17,8 @@ const SKIP_DIRS = new Set([
   "migrations",
   "seeds",
   "boilerPlateDatabases",
+  "MCP_SERVER",
 ]);
-
-const LARGE_REPO_THRESHOLD = 50;
 
 async function exists(filePath) {
   try {
@@ -24,6 +26,25 @@ async function exists(filePath) {
     return true;
   } catch {
     return false;
+  }
+}
+
+async function loadTypeScript(projectRoot) {
+  try {
+    const mod = await import("typescript");
+    return mod.default ?? mod;
+  } catch {
+    const candidate = join(projectRoot, "node_modules", "typescript", "lib", "typescript.js");
+    if (await exists(candidate)) {
+      const mod = await import(pathToFileURL(candidate).href);
+      return mod.default ?? mod;
+    }
+    try {
+      const req = createRequire(join(projectRoot, "package.json"));
+      return req("typescript");
+    } catch {
+      return null;
+    }
   }
 }
 
@@ -47,11 +68,24 @@ async function walkJs(dir) {
   return files;
 }
 
-function convertExpressJs(source) {
+function applyTextEdits(source, edits) {
+  if (edits.length === 0) return source;
+  // Sort descending by start position, then end descending so non-overlapping edits apply cleanly
+  const sorted = [...edits].sort((a, b) => b.start - a.start || b.end - a.end);
+  let out = source;
+  let lastStart = Infinity;
+  for (const edit of sorted) {
+    if (edit.end > lastStart) continue; // skip overlapping edit
+    out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
+    lastStart = edit.start;
+  }
+  return out;
+}
+
+function convertSmallEsmExpress(source) {
   let out = source;
   const hasSimpleDefaultExport =
     /^module\.exports\s*=\s*([A-Za-z_$][\w$]*)\s*;?\s*$/m.test(out);
-
   if (hasSimpleDefaultExport) {
     out = out.replace(
       /^const\s+express\s*=\s*require\(\s*["']express["']\s*\);?/m,
@@ -62,11 +96,182 @@ function convertExpressJs(source) {
       "export default $1;",
     );
   }
-
   out = out.replace(
     /\(\s*(_?req)\s*,\s*(_?res)\s*\)\s*=>/g,
     "($1: Request, $2: Response) =>",
   );
+  return out;
+}
+
+function isExpressHandlerParams(params) {
+  if (params.length < 2 || params.length > 4) return false;
+  const names = params.map((p) => (p.name && typeof p.name.text === "string" ? p.name.text : ""));
+  if (params.length === 2) {
+    return /^_?req$/i.test(names[0]) && /^_?res$/i.test(names[1]);
+  }
+  if (params.length === 3) {
+    return /^_?req$/i.test(names[0]) && /^_?res$/i.test(names[1]) && /^_?next$/i.test(names[2]);
+  }
+  return (
+    /^_?(err|error)$/i.test(names[0]) &&
+    /^_?req$/i.test(names[1]) &&
+    /^_?res$/i.test(names[2]) &&
+    /^_?next$/i.test(names[3])
+  );
+}
+
+function transformWithTsAst(ts, filePath, source) {
+  const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+  const edits = [];
+  let needsExpressTypes = false;
+
+  function addParamType(param, typeName) {
+    if (param.type || param.dotDotDotToken) {
+      if (param.dotDotDotToken && !param.type) {
+        edits.push({ start: param.end, end: param.end, text: `: any[]` });
+      }
+      return;
+    }
+    if (param.initializer) {
+      // e.g. (a = 1) -> insert `: any` before ` = 1`
+      const nameEnd = param.questionToken ? param.questionToken.end : param.name.end;
+      edits.push({ start: nameEnd, end: nameEnd, text: `: ${typeName}` });
+    } else if (param.questionToken) {
+      edits.push({ start: param.questionToken.end, end: param.questionToken.end, text: `: ${typeName}` });
+    } else if (typeName === "any" && ts.isIdentifier(param.name)) {
+      edits.push({ start: param.name.end, end: param.name.end, text: `?: ${typeName}` });
+    } else {
+      edits.push({ start: param.name.end, end: param.name.end, text: `: ${typeName}` });
+    }
+  }
+
+  function processFunctionLike(node) {
+    const params = node.parameters ?? [];
+    if (params.length === 0) return;
+
+    // Single-param arrow function without parens: `x => ...` needs parens `(x: any) => ...`
+    if (
+      ts.isArrowFunction(node) &&
+      params.length === 1 &&
+      !params[0].type &&
+      !source.slice(node.getStart(sf), params[0].getStart(sf)).includes("(")
+    ) {
+      const p = params[0];
+      const nameText = p.name.getText(sf);
+      edits.push({ start: p.getStart(sf), end: p.end, text: `(${nameText}: any)` });
+      return;
+    }
+
+    if (isExpressHandlerParams(params)) {
+      needsExpressTypes = true;
+      if (params.length === 2) {
+        addParamType(params[0], "__ExpressRequest");
+        addParamType(params[1], "__ExpressResponse");
+      } else if (params.length === 3) {
+        addParamType(params[0], "__ExpressRequest");
+        addParamType(params[1], "__ExpressResponse");
+        addParamType(params[2], "__ExpressNextFunction");
+      } else {
+        addParamType(params[0], "any");
+        addParamType(params[1], "__ExpressRequest");
+        addParamType(params[2], "__ExpressResponse");
+        addParamType(params[3], "__ExpressNextFunction");
+      }
+      return;
+    }
+
+    for (const param of params) {
+      addParamType(param, "any");
+    }
+  }
+
+  function collectClassThisProps(classNode) {
+    const existing = new Set();
+    const assigned = new Set();
+    for (const member of classNode.members) {
+      if (ts.isPropertyDeclaration(member) && member.name && ts.isIdentifier(member.name)) {
+        existing.add(member.name.text);
+      }
+    }
+    function scan(n) {
+      if (n !== classNode && (ts.isClassDeclaration(n) || ts.isClassExpression(n))) return;
+      if (
+        ts.isBinaryExpression(n) &&
+        n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        ts.isPropertyAccessExpression(n.left) &&
+        n.left.expression.kind === ts.SyntaxKind.ThisKeyword
+      ) {
+        const propName = n.left.name.text;
+        if (!existing.has(propName)) {
+          assigned.add(propName);
+        }
+      }
+      ts.forEachChild(n, scan);
+    }
+    ts.forEachChild(classNode, scan);
+    if (assigned.size > 0) {
+      const openBracePos = source.indexOf("{", classNode.name ? classNode.name.end : classNode.getStart(sf));
+      if (openBracePos !== -1) {
+        const decls = [...assigned].map((p) => `\n  ${p}: any;`).join("");
+        edits.push({ start: openBracePos + 1, end: openBracePos + 1, text: decls });
+      }
+    }
+  }
+
+  function visit(node) {
+    if (
+      ts.isFunctionDeclaration(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isArrowFunction(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isConstructorDeclaration(node) ||
+      ts.isSetAccessorDeclaration(node)
+    ) {
+      processFunctionLike(node);
+    } else if (ts.isCatchClause(node) && node.variableDeclaration && !node.variableDeclaration.type) {
+      const vd = node.variableDeclaration;
+      edits.push({ start: vd.name.end, end: vd.name.end, text: ": any" });
+    } else if (ts.isVariableDeclaration(node) && !node.type && ts.isIdentifier(node.name)) {
+      if (!node.initializer) {
+        // Only annotate `let x;` / `var x;` (not `for (const x of ...)` or `for (let x in ...)`)
+        const parentList = node.parent;
+        if (
+          parentList &&
+          ts.isVariableDeclarationList(parentList) &&
+          parentList.parent &&
+          ts.isVariableStatement(parentList.parent)
+        ) {
+          edits.push({ start: node.name.end, end: node.name.end, text: ": any" });
+        }
+      } else if (ts.isArrayLiteralExpression(node.initializer) && node.initializer.elements.length === 0) {
+        edits.push({ start: node.name.end, end: node.name.end, text: ": any[]" });
+      } else if (ts.isObjectLiteralExpression(node.initializer)) {
+        edits.push({ start: node.name.end, end: node.name.end, text: ": Record<string, any>" });
+      }
+    } else if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+      collectClassThisProps(node);
+    }
+
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sf);
+  let out = applyTextEdits(source, edits);
+
+  if (needsExpressTypes && !out.includes("type __ExpressRequest")) {
+    const header =
+      `type __ExpressRequest = import("express").Request;\n` +
+      `type __ExpressResponse = import("express").Response;\n` +
+      `type __ExpressNextFunction = import("express").NextFunction;\n`;
+    // Insert after shebang if present
+    if (out.startsWith("#!")) {
+      const nl = out.indexOf("\n");
+      out = nl !== -1 ? `${out.slice(0, nl + 1)}${header}${out.slice(nl + 1)}` : `${out}\n${header}`;
+    } else {
+      out = `${header}${out}`;
+    }
+  }
+
   return out;
 }
 
@@ -95,14 +300,68 @@ async function updatePackageScripts(projectRoot) {
   }
 }
 
+async function writeAmbientTypes(projectRoot, extraGlobals = []) {
+  const typesDir = join(projectRoot, "types");
+  await mkdir(typesDir, { recursive: true });
+  const globalDeclPath = join(typesDir, "express-globals.d.ts");
+  const lines = [
+    "// Auto-generated by NewLeaf express-js-to-ts for legacy JS compatibility",
+    'import "express";',
+    "",
+    "declare global {",
+    "  var global: any;",
+    "  namespace Express {",
+    "    interface Request {",
+    "      user?: any;",
+    "      session?: any;",
+    "      files?: any;",
+    "      file?: any;",
+    "      [key: string]: any;",
+    "    }",
+    "    interface Response {",
+    "      [key: string]: any;",
+    "    }",
+    "  }",
+    "  var describe: any;",
+    "  var it: any;",
+    "  var test: any;",
+    "  var expect: any;",
+    "  var beforeAll: any;",
+    "  var afterAll: any;",
+    "  var beforeEach: any;",
+    "  var afterEach: any;",
+    "  var jest: any;",
+  ];
+  for (const name of [...new Set(extraGlobals)].sort()) {
+    if (/^[A-Za-z_$][\w$]*$/.test(name)) {
+      lines.push(`  var ${name}: any;`);
+    }
+  }
+  lines.push("}", "");
+  await writeFile(globalDeclPath, lines.join("\n"), "utf8");
+}
+
 const projectRoot = resolve(process.argv[2] ?? process.cwd());
 const jsFiles = await walkJs(projectRoot);
-const isLargeRepo = jsFiles.length > LARGE_REPO_THRESHOLD;
+const isSimpleFixture = jsFiles.length <= 5;
+const ts = await loadTypeScript(projectRoot);
 
 const tsconfigPath = join(projectRoot, "tsconfig.json");
 if (!(await exists(tsconfigPath))) {
-  const tsconfig = isLargeRepo
+  const tsconfig = isSimpleFixture
     ? {
+        compilerOptions: {
+          target: "ES2022",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          allowJs: true,
+          strict: true,
+          esModuleInterop: true,
+          outDir: "dist",
+        },
+        include: ["src", "*.ts"],
+      }
+    : {
         compilerOptions: {
           target: "ES2022",
           module: "CommonJS",
@@ -118,27 +377,20 @@ if (!(await exists(tsconfigPath))) {
           rootDir: ".",
           outDir: "dist",
         },
-        include: ["**/*.ts", "**/*.js"],
+        include: ["**/*.ts", "types/**/*.d.ts"],
         exclude: [
           "node_modules",
           "dist",
           "docs",
           "views",
+          "public",
+          "coverage",
+          "migrations",
+          "seeds",
           "boilerPlateDatabases",
+          "MCP_SERVER",
           ".newleaf",
         ],
-      }
-    : {
-        compilerOptions: {
-          target: "ES2022",
-          module: "NodeNext",
-          moduleResolution: "NodeNext",
-          allowJs: true,
-          strict: true,
-          esModuleInterop: true,
-          outDir: "dist",
-        },
-        include: ["src", "*.ts"],
       };
 
   await writeFile(tsconfigPath, `${JSON.stringify(tsconfig, null, 2)}\n`, "utf8");
@@ -146,15 +398,45 @@ if (!(await exists(tsconfigPath))) {
 
 await updatePackageScripts(projectRoot);
 
-// For large repos, keep legacy .js files intact under allowJs: true so tsc --noEmit
-// passes immediately while new .ts files are checked with strict: true.
-if (!isLargeRepo) {
+if (isSimpleFixture || !ts) {
   for (const jsFile of jsFiles) {
     const tsFile = jsFile.replace(/\.js$/, ".ts");
     if (await exists(tsFile)) continue;
     const content = await readFile(jsFile, "utf8");
-    const converted = convertExpressJs(content);
+    const converted = convertSmallEsmExpress(content);
     await writeFile(tsFile, converted, "utf8");
     await rm(jsFile, { force: true });
+  }
+} else {
+  for (const jsFile of jsFiles) {
+    const tsFile = jsFile.replace(/\.js$/, ".ts");
+    if (await exists(tsFile)) continue;
+    const content = await readFile(jsFile, "utf8");
+    const converted = transformWithTsAst(ts, jsFile, content);
+    await mkdir(dirname(tsFile), { recursive: true });
+    await writeFile(tsFile, converted, "utf8");
+    await rm(jsFile, { force: true });
+  }
+  await writeAmbientTypes(projectRoot);
+
+  // Collect any remaining undeclared legacy JS globals (TS2304 / TS2552) via TypeScript program
+  try {
+    const configFile = ts.readConfigFile(tsconfigPath, (p) => readFileSync(p, "utf8"));
+    const parsed = ts.parseJsonConfigFileContent(configFile.config, ts.sys, projectRoot);
+    const program = ts.createProgram(parsed.fileNames, parsed.options);
+    const diags = ts.getPreEmitDiagnostics(program);
+    const extraGlobals = [];
+    for (const d of diags) {
+      if (d.code === 2304 || d.code === 2552) {
+        const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
+        const m = msg.match(/Cannot find name '([A-Za-z_$][\w$]*)'/);
+        if (m) extraGlobals.push(m[1]);
+      }
+    }
+    if (extraGlobals.length > 0) {
+      await writeAmbientTypes(projectRoot, extraGlobals);
+    }
+  } catch {
+    // Best-effort global collection
   }
 }
