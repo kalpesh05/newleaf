@@ -25,6 +25,17 @@ Give Cursor, Claude Code, Antigravity, or Codex deterministic migration tools vi
 - **Agent Skill:** See [packages/mcp/SKILL.md](packages/mcp/SKILL.md) for the recommended agent workflow.
 - **CLI JSON / Docs:** Pass `--json` to any CLI command, or see [llms.txt](llms.txt) and [docs/llms.txt](docs/llms.txt).
 
+### Real-World Benchmark (`gothinkster/react-redux-realworld-example-app`)
+
+Measured offline with `--skip-install --ts` on a 38-file legacy CRA + Redux + React Router v4 app (12 class components, 3 SSR-blocker files, `ReactDOM.render`):
+
+| Stage                        | Result                                                    | Wall-Clock Time |
+| ---------------------------- | --------------------------------------------------------- | --------------- |
+| `analyze`                    | 66% deterministic coverage, 13 files flagged, 4 SSR hits  | **28 ms**       |
+| `plan` (`react-to-nextjs`)   | 4 ordered migration steps                                 | **83 ms**       |
+| `apply_all` (`--out-dir`)    | All 4 steps (`s1`–`s4`) applied, 0 unresolved items       | **1,058 ms**    |
+| **Total deterministic pass** | **Original repo untouched; Next.js + TS workspace ready** | **~1.2 s**      |
+
 ---
 
 ## How NewLeaf Works
