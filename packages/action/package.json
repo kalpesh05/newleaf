@@ -1,6 +1,6 @@
 {
   "name": "newleaf-action",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "GitHub Action wrapper over newleaf-core",
   "type": "module",
   "main": "./dist/index.js",

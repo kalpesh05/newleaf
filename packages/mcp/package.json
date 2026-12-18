@@ -1,8 +1,14 @@
 {
   "name": "newleaf-mcp",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "MCP server wrapper over newleaf-core",
+  "license": "MIT",
   "type": "module",
+  "files": [
+    "dist",
+    "README.md",
+    "SKILL.md"
+  ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
