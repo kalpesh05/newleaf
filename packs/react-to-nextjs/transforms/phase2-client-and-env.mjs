@@ -285,6 +285,14 @@ function transformClientAndEnv(source, relPath = "", externalGlobals = []) {
     );
   }
 
+  // Migrate deprecated componentWillReceiveProps -> UNSAFE_componentWillReceiveProps (avoids react/no-deprecated ESLint error)
+  if (/\bcomponentWillReceiveProps\s*\(/.test(out) && !/\bUNSAFE_componentWillReceiveProps\b/.test(out)) {
+    out = out.replace(
+      /^([ \t]*)componentWillReceiveProps\s*\(/gm,
+      "$1UNSAFE_componentWillReceiveProps(",
+    );
+  }
+
   // Migrate legacy string refs (ref="name" / this.refs.name) in class components for React 18/19 compatibility
   if (
     /\bextends\s+(?:React\.)?(?:Component|PureComponent)\b/.test(out) &&
@@ -1109,7 +1117,7 @@ function enhanceTypeScriptSource(source, relPath) {
   }
   reconcileFunctionArity(sf);
 
-  // 3d-bis. Normalize lowercase HTML attributes on intrinsic JSX elements (class -> className, srcset -> srcSet, contenteditable -> contentEditable, etc.)
+  // 3d-bis. Normalize lowercase HTML/SVG attributes, boolean/numeric props, and unescaped JSX text entities
   if (hasJsx) {
     const HTML_TO_JSX_ATTRS = {
       class: "className",
@@ -1132,7 +1140,42 @@ function enhanceTypeScriptSource(source, relPath) {
       cellspacing: "cellSpacing",
       enctype: "encType",
       usemap: "useMap",
+      hreflang: "hrefLang",
+      viewbox: "viewBox",
+      referrerpolicy: "referrerPolicy",
+      playsinline: "playsInline",
+      preserveaspectratio: "preserveAspectRatio",
+      gradientunits: "gradientUnits",
+      gradienttransform: "gradientTransform",
+      clippathunits: "clipPathUnits",
+      patternunits: "patternUnits",
+      spreadmethod: "spreadMethod",
+      stddeviation: "stdDeviation",
+      "stroke-width": "strokeWidth",
+      "stroke-linecap": "strokeLinecap",
+      "stroke-linejoin": "strokeLinejoin",
+      "stroke-opacity": "strokeOpacity",
+      "stroke-dasharray": "strokeDasharray",
+      "stroke-dashoffset": "strokeDashoffset",
+      "fill-rule": "fillRule",
+      "fill-opacity": "fillOpacity",
+      "clip-rule": "clipRule",
+      "clip-path": "clipPath",
+      "stop-color": "stopColor",
+      "stop-opacity": "stopOpacity",
+      "text-anchor": "textAnchor",
+      "dominant-baseline": "dominantBaseline",
     };
+    const VALUELESS_STRING_ATTRS = new Set([
+      "title", "placeholder", "value", "role", "id", "name", "width", "height", "className", "src", "href", "alt",
+    ]);
+    const BOOLEAN_ATTRS = new Set([
+      "allowFullScreen", "loop", "muted", "controls", "autoPlay", "playsInline",
+      "disabled", "checked", "readOnly", "required", "hidden", "open",
+    ]);
+    const NUMERIC_ATTRS = new Set([
+      "tabIndex", "rows", "cols", "maxLength", "minLength", "colSpan", "rowSpan", "span", "start",
+    ]);
     function normalizeHtmlJsxAttrs(node) {
       if (
         ts.isJsxAttribute(node) &&
@@ -1145,33 +1188,190 @@ function enhanceTypeScriptSource(source, relPath) {
         ts.isIdentifier(node.parent.parent.tagName) &&
         /^[a-z]/.test(node.parent.parent.tagName.text)
       ) {
-        const jsxName = HTML_TO_JSX_ATTRS[node.name.text];
-        if (jsxName) {
+        const tag = node.parent.parent.tagName.text;
+        const rawAttr = node.name.text;
+        const jsxName = HTML_TO_JSX_ATTRS[rawAttr] ?? rawAttr;
+        if (HTML_TO_JSX_ATTRS[rawAttr]) {
           const start = node.name.getStart(sf);
           const end = node.name.getEnd();
           if (!edits.some((e) => start < e.end && end > e.start)) {
             edits.push({ start, end, replacement: jsxName });
           }
         }
-        // Valueless `href` on <a>/<area>/<link> or `alt` on <img>/<area>/<input> evaluates to boolean `true` in JSX,
-        // causing TS2322 and crashing @next/next/no-html-link-for-pages.
-        const tag = node.parent.parent.tagName.text;
-        const attr = node.name.text;
-        if (
+        if (jsxName === "style" && node.initializer === undefined) {
+          const start = node.getStart(sf);
+          const end = node.getEnd();
+          if (!edits.some((e) => start < e.end && end > e.start)) {
+            edits.push({ start, end, replacement: "" });
+          }
+        } else if (
           node.initializer === undefined &&
-          ((attr === "href" && (tag === "a" || tag === "area" || tag === "link")) ||
-            (attr === "alt" && (tag === "img" || tag === "area" || tag === "input")))
+          (VALUELESS_STRING_ATTRS.has(jsxName) &&
+            (jsxName !== "href" || tag === "a" || tag === "area" || tag === "link") &&
+            (jsxName !== "alt" || tag === "img" || tag === "area" || tag === "input"))
         ) {
           const pos = node.name.getEnd();
           if (!edits.some((e) => pos >= e.start && pos <= e.end)) {
             edits.push({ start: pos, end: pos, replacement: '=""' });
           }
+        } else if (
+          BOOLEAN_ATTRS.has(jsxName) &&
+          node.initializer &&
+          ts.isStringLiteral(node.initializer)
+        ) {
+          const val = node.initializer.text.toLowerCase();
+          const start = node.initializer.getStart(sf);
+          const end = node.initializer.getEnd();
+          if (!edits.some((e) => start < e.end && end > e.start)) {
+            edits.push({ start, end, replacement: val === "false" ? "{false}" : "{true}" });
+          }
+        } else if (
+          NUMERIC_ATTRS.has(jsxName) &&
+          node.initializer &&
+          ts.isStringLiteral(node.initializer) &&
+          /^-?\d+(\.\d+)?$/.test(node.initializer.text.trim())
+        ) {
+          const num = node.initializer.text.trim();
+          const start = node.initializer.getStart(sf);
+          const end = node.initializer.getEnd();
+          if (!edits.some((e) => start < e.end && end > e.start)) {
+            edits.push({ start, end, replacement: `{${num}}` });
+          }
+        }
+      } else if (ts.isJsxText(node) && !node.containsOnlyTriviaWhiteSpaces) {
+        const start = node.getStart(sf);
+        const end = node.getEnd();
+        const text = out.slice(start, end);
+        const fixed = text.replace(/'/g, "&apos;").replace(/"/g, "&quot;");
+        if (fixed !== text && !edits.some((e) => start < e.end && end > e.start)) {
+          edits.push({ start, end, replacement: fixed });
         }
       }
       ts.forEachChild(node, normalizeHtmlJsxAttrs);
     }
     normalizeHtmlJsxAttrs(sf);
   }
+
+  // 3d-ter. Annotate untyped useState([]/{}/null), new Promise(...), window.location =, and deduplicate object keys (TS1117)
+  function normalizeJsToTsPatterns(node) {
+    if (
+      ts.isCallExpression(node) &&
+      !node.typeArguments &&
+      ((ts.isIdentifier(node.expression) && node.expression.text === "useState") ||
+        (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "useState"))
+    ) {
+      const exprEnd = node.expression.getEnd();
+      let typeArg = null;
+      if (node.arguments.length === 0) {
+        typeArg = "<any>";
+      } else if (node.arguments.length === 1) {
+        const arg = node.arguments[0];
+        if (ts.isArrayLiteralExpression(arg) && arg.elements.length === 0) {
+          typeArg = "<any[]>";
+        } else if (ts.isObjectLiteralExpression(arg) && arg.properties.length === 0) {
+          typeArg = "<Record<string, any>>";
+        } else if (arg.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(arg) && arg.text === "undefined")) {
+          typeArg = "<any>";
+        }
+      }
+      if (typeArg && !edits.some((e) => exprEnd >= e.start && exprEnd <= e.end)) {
+        edits.push({ start: exprEnd, end: exprEnd, replacement: typeArg });
+      }
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      !node.type &&
+      node.initializer &&
+      node.parent &&
+      ts.isVariableDeclarationList(node.parent) &&
+      !ts.isForOfStatement(node.parent.parent) &&
+      !ts.isForInStatement(node.parent.parent)
+    ) {
+      let varType = null;
+      if (ts.isObjectLiteralExpression(node.initializer) && node.initializer.properties.length === 0) {
+        varType = ": Record<string, any>";
+      } else if (ts.isArrayLiteralExpression(node.initializer) && node.initializer.elements.length === 0) {
+        varType = ": any[]";
+      }
+      if (varType) {
+        const pos = node.name.getEnd();
+        if (!edits.some((e) => pos >= e.start && pos <= e.end)) {
+          edits.push({ start: pos, end: pos, replacement: varType });
+        }
+      }
+    } else if (
+      ts.isNewExpression(node) &&
+      !node.typeArguments &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "Promise"
+    ) {
+      const exprEnd = node.expression.getEnd();
+      if (!edits.some((e) => exprEnd >= e.start && exprEnd <= e.end)) {
+        edits.push({ start: exprEnd, end: exprEnd, replacement: "<any | void>" });
+      }
+    } else if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "resolve" &&
+      node.arguments.length === 0
+    ) {
+      let cur = node.parent;
+      while (cur) {
+        if (ts.isNewExpression(cur) && ts.isIdentifier(cur.expression) && cur.expression.text === "Promise") {
+          const pos = node.getEnd() - 1;
+          if (!edits.some((e) => pos >= e.start && pos <= e.end)) {
+            edits.push({ start: pos, end: pos, replacement: "undefined" });
+          }
+          break;
+        }
+        cur = cur.parent;
+      }
+    } else if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isPropertyAccessExpression(node.left) &&
+      node.left.name.text === "location" &&
+      ts.isIdentifier(node.left.expression) &&
+      node.left.expression.text === "window"
+    ) {
+      const pos = node.left.getEnd();
+      if (!edits.some((e) => pos >= e.start && pos <= e.end)) {
+        edits.push({ start: pos, end: pos, replacement: ".href" });
+      }
+    } else if (ts.isObjectLiteralExpression(node) && node.properties.length > 1) {
+      const seen = new Map();
+      for (let idx = 0; idx < node.properties.length; idx += 1) {
+        const prop = node.properties[idx];
+        let keyName = null;
+        if (
+          (ts.isPropertyAssignment(prop) ||
+            ts.isShorthandPropertyAssignment(prop) ||
+            ts.isMethodDeclaration(prop)) &&
+          prop.name &&
+          (ts.isIdentifier(prop.name) ||
+            ts.isStringLiteral(prop.name) ||
+            ts.isNumericLiteral(prop.name))
+        ) {
+          keyName = prop.name.text;
+        }
+        if (keyName !== null) {
+          if (seen.has(keyName)) {
+            const prevProp = node.properties[seen.get(keyName)];
+            const start = prevProp.getFullStart();
+            let end = prevProp.getEnd();
+            while (end < out.length && (out[end] === " " || out[end] === "\t")) end += 1;
+            if (out[end] === ",") end += 1;
+            if (!edits.some((e) => start < e.end && end > e.start)) {
+              edits.push({ start, end, replacement: "" });
+            }
+          }
+          seen.set(keyName, idx);
+        }
+      }
+    }
+    ts.forEachChild(node, normalizeJsToTsPatterns);
+  }
+  normalizeJsToTsPatterns(sf);
 
   // 3e. Declare undeclared value identifiers (legacy JS implicit globals like `userCurrency`) so TS2304 doesn't fail strict builds
   const STANDARD_GLOBALS = new Set([
@@ -1300,6 +1500,20 @@ function enhanceTypeScriptSource(source, relPath) {
       /(\b(?:toastConfig|toastOptions|toast\.\w+)\b[\s\S]{0,300}?\bposition\s*:\s*["'](?:top-left|top-right|top-center|bottom-left|bottom-right|bottom-center)["'])(?!\s+as\s+const)/g,
       "$1 as const",
     );
+  }
+
+  // Normalize semantic-ui-react Tab.Pane (v3 beta types omit .Pane on ForwardRefComponent<TabProps, HTMLDivElement>)
+  if (
+    (out.includes("<Tab.Pane") || out.includes("</Tab.Pane>")) &&
+    /\bfrom\s*["']semantic-ui-react["']/.test(out)
+  ) {
+    if (!/\bconst TabPane\b/.test(out)) {
+      out = out.replace(
+        /(import\s*\{[^}]*\bTab\b[^}]*\}\s*from\s*["']semantic-ui-react["'];?[ \t]*\r?\n)/,
+        "$1const TabPane = (Tab as any).Pane;\n",
+      );
+    }
+    out = out.replace(/<Tab\.Pane\b/g, "<TabPane").replace(/<\/Tab\.Pane>/g, "</TabPane>");
   }
 
   return out;

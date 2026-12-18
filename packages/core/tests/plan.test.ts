@@ -3536,13 +3536,99 @@ describe("planner", () => {
       expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
 
       const tsx = await readFile(join(dir, "src", "About.tsx"), "utf8");
-      expect(tsx).toContain('<div className="box" tabIndex="0">');
+      expect(tsx).toContain('<div className="box" tabIndex={0}>');
       expect(tsx).toContain('<label htmlFor="email">Email</label>');
       expect(tsx).toContain('<span contentEditable="false">{note}</span>');
       expect(tsx).toContain('<img srcSet="a.png 1x, b.png 2x" src="a.png" alt="" />');
       expect(tsx).toContain('<a href="" target="_self">Retry</a>');
       expect(tsx).toContain('<CustomWidget class="keep-prop" />');
       expect(tsx).toContain(`const note = 'class="ignored" srcset="ignored"';`);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("automates Stackby-derived TS/ESLint fixes in phase1 and phase2 (overrides, SVG/boolean props, useState, Promise, Tab.Pane, TS1117)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-stackby-auto-"));
+    const phase1 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase1-foundation.mjs");
+    const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "stackby-auto",
+            version: "1.0.0",
+            dependencies: {
+              react: "^18.2.0",
+              "react-dom": "^18.2.0",
+              "moment-duration-format": "^2.3.2",
+              "semantic-ui-react": "^3.0.0-beta.2",
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      await writeFile(
+        join(dir, "src", "Widget.jsx"),
+        [
+          'import React, { useState } from "react";',
+          'import { Tab } from "semantic-ui-react";',
+          "export class LegacyBox extends React.Component {",
+          "  componentWillReceiveProps(next) { return next; }",
+          "  render() { return <Tab.Pane>Hi</Tab.Pane>; }",
+          "}",
+          "export default function Widget() {",
+          "  const [items, setItems] = useState([]);",
+          "  const [meta, setMeta] = useState({});",
+          "  let opts = {};",
+          "  const rows = [];",
+          "  const cfg = { color: 'red', size: 1, color: 'blue' };",
+          "  const check = () => new Promise((resolve) => { resolve(); });",
+          "  const go = () => { window.location = '/next'; };",
+          "  return (",
+          '    <div>',
+          '      <svg viewbox="0 0 10 10" stroke-width="2" />',
+          '      <video playsinline="" style />',
+          "      <p>It's working</p>",
+          "    </div>",
+          "  );",
+          "}",
+        ].join("\n"),
+      );
+
+      const env = { ...process.env, NEWLEAF_TS: "1" };
+      expect((await runCommand("node", [phase1, dir], { cwd: dir, env })).exitCode).toBe(0);
+      expect((await runCommand("node", [phase2, dir], { cwd: dir, env })).exitCode).toBe(0);
+
+      const pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as {
+        overrides?: Record<string, string>;
+      };
+      expect(pkg.overrides?.["@types/react"]).toBe("^18.3.12");
+
+      const globalDts = await readFile(join(dir, "src", "types", "global.d.ts"), "utf8");
+      expect(globalDts).toContain("getYear(): number;");
+      expect(globalDts).toContain('declare module "moment"');
+      expect(globalDts).toContain('declare module "react"');
+
+      const tsx = await readFile(join(dir, "src", "Widget.tsx"), "utf8");
+      expect(tsx).toContain("UNSAFE_componentWillReceiveProps(");
+      expect(tsx).toContain("const TabPane = (Tab as any).Pane;");
+      expect(tsx).toContain("<TabPane>Hi</TabPane>");
+      expect(tsx).toContain("useState<any[]>([])");
+      expect(tsx).toContain("useState<Record<string, any>>({})");
+      expect(tsx).toContain("let opts: Record<string, any> = {};");
+      expect(tsx).toContain("const rows: any[] = [];");
+      expect(tsx).toContain("new Promise<any | void>");
+      expect(tsx).toContain("resolve(undefined)");
+      expect(tsx).toContain("window.location.href = '/next'");
+      expect(tsx).not.toContain("color: 'red'");
+      expect(tsx).toContain("color: 'blue'");
+      expect(tsx).toContain('viewBox="0 0 10 10" strokeWidth="2"');
+      expect(tsx).toContain("<video playsInline={true}  />");
+      expect(tsx).toContain("<p>It&apos;s working</p>");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

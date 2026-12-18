@@ -105,6 +105,13 @@ if (pkg && typeof pkg === "object") {
       }
     }
     pkg.devDependencies = devDeps;
+    // Pin @types/react via npm overrides so legacy packages (e.g. react-rating) bundling older @types/react do not trigger TS2786
+    const overrides = pkg.overrides && typeof pkg.overrides === "object" ? pkg.overrides : {};
+    if (!overrides["@types/react"]) {
+      overrides["@types/react"] = devDeps["@types/react"];
+      pkg.overrides = overrides;
+      changed = true;
+    }
   }
   const existingEslint = String(devDeps.eslint ?? deps.eslint ?? "");
   const eslintMajorMatch = /(\d+)/.exec(existingEslint);
@@ -744,8 +751,37 @@ if (useTs) {
         "  interface Window {",
         windowMembers || "    [key: string]: unknown;",
         "  }",
+        "  interface Date {",
+        "    getYear(): number;",
+        "  }",
+        "  interface Element {",
+        "    readonly style: CSSStyleDeclaration;",
+        "    readonly offsetHeight: number;",
+        "  }",
+        "  interface HTMLElement {",
+        "    readonly contentWindow: Window | null;",
+        "  }",
+        "  interface EventTarget {",
+        "    value?: any;",
+        "  }",
         ...(ambientVars ? [ambientVars] : []),
         "}",
+        "",
+        'declare module "react" {',
+        "  interface HTMLAttributes<T> {",
+        "    value?: any;",
+        "  }",
+        "}",
+        ...(pkg?.dependencies?.["moment-duration-format"] || pkg?.devDependencies?.["moment-duration-format"]
+          ? [
+              "",
+              'declare module "moment" {',
+              "  interface Duration {",
+              "    format(template?: string | ((...args: any[]) => string), precision?: number, settings?: Record<string, any>): string;",
+              "  }",
+              "}",
+            ]
+          : []),
         "",
       ].join("\n"),
       "utf8",
