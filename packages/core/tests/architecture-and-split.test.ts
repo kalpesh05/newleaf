@@ -190,6 +190,8 @@ export default router;
       nestTargets.some((t) => t.kind === "split-controller-service" && t.file === "src/routes.ts"),
     ).toBe(true);
 
+    expect(buildRefactorTargetsForTarget("express-js-to-ts", arch)).toEqual([]);
+
     const queryTargets = buildRefactorTargetsForTarget("fetch-to-tanstack-query", arch);
     expect(
       queryTargets.some((t) => t.kind === "extract-query-hook" && t.file === "src/UsersPage.tsx"),

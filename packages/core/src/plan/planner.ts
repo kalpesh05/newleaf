@@ -659,6 +659,9 @@ export function buildRefactorTargetsForTarget(
   arch: ProjectArchitectureSummary,
 ): RefactorTarget[] {
   const normalized = targetId.toLowerCase();
+  if (normalized.includes("express-js-to-ts") || normalized === "express-ts") {
+    return [];
+  }
   const targets: RefactorTarget[] = [];
 
   for (const comp of arch.components) {
