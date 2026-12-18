@@ -1,8 +1,8 @@
 name: "NewLeaf Upgrade & Audit"
-description: "Scan, plan, and apply safe, verified upgrades for JS/TS projects"
+description: "Audit migration readiness, scan dependencies, plan upgrades, and verify JS/TS projects in CI"
 inputs:
   mode:
-    description: "Action mode: scan, plan, or apply"
+    description: "Action mode: analyze, scan, plan, apply, or verify"
     required: false
     default: "scan"
   directory:
@@ -21,9 +21,17 @@ inputs:
     description: "Run without network requests"
     required: false
     default: "false"
+  min-confidence:
+    description: "Minimum deterministic coverage percentage (0-100) for analyze mode"
+    required: false
+    default: ""
 outputs:
   grade:
     description: "Upgrade health grade (A-F)"
+  confidence:
+    description: "Deterministic migration readiness confidence percentage (0-100)"
+  passed:
+    description: "Whether the check or gate passed (true/false)"
   report-markdown:
     description: "Markdown report output"
 runs:

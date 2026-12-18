@@ -1,8 +1,29 @@
 # NewLeaf
 
-Safe, verified upgrades and framework migrations for JavaScript and TypeScript projects.
+**The deterministic migration engine for AI coding agents and large JS/TS codebases.**
 
-NewLeaf scans your project, detects risks and architecture patterns, builds a step-by-step upgrade plan, applies deterministic transforms (optionally into a fresh `--out-dir` workspace so your original repository stays untouched), and generates parity/verification reports.
+Don't burn tokens having an LLM guess how to migrate 300+ React files by hand. NewLeaf runs a deterministic 4-stage pipeline (`analyze` → `plan` → `apply` → `verify`) to handle the **mechanical 80%** in seconds (into a fresh `--out-dir` workspace so your original repo stays untouched), then hands your AI agent a structured **`aiHandoff`** task list and parity report for the remaining 20%.
+
+---
+
+## Use with AI Coding Agents (MCP + Skill)
+
+Give Cursor, Claude Code, Antigravity, or Codex deterministic migration tools via [`newleaf-mcp`](packages/mcp/README.md):
+
+```json
+{
+  "mcpServers": {
+    "newleaf": {
+      "command": "npx",
+      "args": ["-y", "newleaf-mcp"]
+    }
+  }
+}
+```
+
+- **MCP Tools:** `analyze`, `scan`, `plan`, `apply_all` (with `outDir` isolation + `aiHandoff` output), `apply_step`, `verify`, and `report` (`status`, `state`, `scan-md`, `verify-receipt`, `ai-handoff`).
+- **Agent Skill:** See [packages/mcp/SKILL.md](packages/mcp/SKILL.md) for the recommended agent workflow.
+- **CLI JSON / Docs:** Pass `--json` to any CLI command, or see [llms.txt](llms.txt) and [docs/llms.txt](docs/llms.txt).
 
 ---
 
@@ -90,17 +111,17 @@ npx @kalpesh05/newleaf verify
 
 - `packages/core` (`newleaf-core`): Core engine (scan, analyze, plan, apply, verify, repair pipeline).
 - `packages/cli` (`@kalpesh05/newleaf`): CLI entrypoint (`newleaf`).
-- `packages/mcp` (`newleaf-mcp`): MCP server.
+- `packages/mcp` (`newleaf-mcp`): MCP server with `analyze`, `scan`, `plan`, `apply_all`, `apply_step`, `verify`, and `report` (`ai-handoff` / `verify-receipt`).
 - `packages/action` (`newleaf-action`): GitHub Action wrapper.
 - `packs/`: Deterministic migration and upgrade packs.
 
 ---
 
-## For AI Agents & MCP
+## For AI Agents & Machine-Readable Docs
 
+- Use [`newleaf-mcp`](packages/mcp/README.md) and [packages/mcp/SKILL.md](packages/mcp/SKILL.md) for direct MCP tool integration (`analyze` → `plan` → `apply_all` → `aiHandoff` → `verify`).
 - Use `--json` on `analyze`, `scan`, `plan`, `apply`, and `verify` for structured JSON output.
 - See [llms.txt](llms.txt) and [docs/llms.txt](docs/llms.txt) for machine-readable documentation indexing.
-- Use `packages/mcp` (`newleaf-mcp`) to expose scan, plan, apply, and verify tools over MCP.
 
 ---
 

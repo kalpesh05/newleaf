@@ -1,22 +1,94 @@
 import { appendFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { renderPlanTerminal, renderScanMarkdown, runApply, runPlan, runScan } from "newleaf-core";
+import {
+  detectProject,
+  loadConfig,
+  renderAnalyzeMarkdown,
+  renderPlanTerminal,
+  renderScanMarkdown,
+  runAnalyze,
+  runApply,
+  runPlan,
+  runScan,
+  runVerifiers,
+} from "newleaf-core";
+
+export type ActionMode = "analyze" | "scan" | "plan" | "apply" | "verify";
+
+const VALID_MODES: ReadonlySet<string> = new Set(["analyze", "scan", "plan", "apply", "verify"]);
 
 export interface ActionInputs {
-  mode: "scan" | "plan" | "apply";
+  mode: ActionMode;
   directory: string;
   targets: string[];
   step?: string;
   offline: boolean;
+  minConfidence?: number;
 }
 
 export interface ActionOutput {
   grade?: string;
+  confidence?: number;
+  passed?: boolean;
   reportMarkdown: string;
 }
 
-export async function runAction(inputs: ActionInputs): Promise<ActionOutput> {
+function validateActionInputs(raw: ActionInputs): ActionInputs {
+  if (!VALID_MODES.has(raw.mode)) {
+    throw new Error(`Invalid action mode: ${raw.mode}`);
+  }
+  if (typeof raw.directory !== "string" || raw.directory.trim() === "") {
+    throw new Error("Action directory must be a non-empty string.");
+  }
+  if (
+    raw.minConfidence !== undefined &&
+    (!Number.isFinite(raw.minConfidence) || raw.minConfidence < 0 || raw.minConfidence > 100)
+  ) {
+    throw new Error(`minConfidence must be between 0 and 100, got ${String(raw.minConfidence)}`);
+  }
+  return raw;
+}
+
+export async function runAction(rawInputs: ActionInputs): Promise<ActionOutput> {
+  const inputs = validateActionInputs(rawInputs);
   const projectRoot = resolve(inputs.directory);
+
+  if (inputs.mode === "analyze") {
+    const report = await runAnalyze({ projectRoot });
+    const confidence = report.confidence.deterministicCoveragePercent;
+    const passed = inputs.minConfidence !== undefined ? confidence >= inputs.minConfidence : true;
+    const gateNote =
+      inputs.minConfidence !== undefined
+        ? `\n\n> **Readiness Gate:** ${passed ? "PASS" : "FAIL"} (confidence ${String(confidence)}% vs min ${String(inputs.minConfidence)}%)\n`
+        : "";
+    return {
+      confidence,
+      passed,
+      reportMarkdown: `${renderAnalyzeMarkdown(report)}${gateNote}`,
+    };
+  }
+
+  if (inputs.mode === "verify") {
+    const { context } = await detectProject(projectRoot);
+    const config = await loadConfig(projectRoot);
+    const results = await runVerifiers({
+      project: context,
+      stepId: "verify",
+      config: config.verify,
+    });
+    const passed = results.every((r) => r.status !== "fail");
+    const lines = [
+      "## NewLeaf Verification Report",
+      "",
+      "| Verifier | Status | Duration |",
+      "| --- | --- | --- |",
+      ...results.map((r) => `| \`${r.verifier}\` | ${r.status} | ${String(r.durationMs)}ms |`),
+    ];
+    return {
+      passed,
+      reportMarkdown: lines.join("\n"),
+    };
+  }
 
   if (inputs.mode === "plan") {
     const plan = await runPlan({
@@ -38,6 +110,7 @@ export async function runAction(inputs: ActionInputs): Promise<ActionOutput> {
       stepId: inputs.step,
     });
     return {
+      passed: res.status === "success",
       reportMarkdown: `Step \`${res.stepId}\` on branch \`${res.branch}\`: **${res.status}** (unresolved: ${String(res.unresolved.length)})`,
     };
   }
@@ -48,13 +121,23 @@ export async function runAction(inputs: ActionInputs): Promise<ActionOutput> {
   });
   return {
     grade: scan.exposure.overallGrade,
+    passed: true,
     reportMarkdown: renderScanMarkdown(scan),
   };
 }
 
+function parseMinConfidence(raw: string | undefined): number | undefined {
+  if (!raw || raw.trim() === "") return undefined;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) {
+    throw new Error(`Invalid INPUT_MIN_CONFIDENCE value: ${raw}`);
+  }
+  return num;
+}
+
 async function main(): Promise<void> {
   const modeRaw = process.env.INPUT_MODE ?? "scan";
-  const mode = modeRaw === "plan" || modeRaw === "apply" ? modeRaw : "scan";
+  const mode: ActionMode = VALID_MODES.has(modeRaw) ? (modeRaw as ActionMode) : "scan";
   const directory = process.env.INPUT_DIRECTORY ?? ".";
   const targets = (process.env.INPUT_TARGETS ?? "")
     .split(/\s+/)
@@ -62,6 +145,7 @@ async function main(): Promise<void> {
     .filter(Boolean);
   const step = process.env.INPUT_STEP;
   const offline = process.env.INPUT_OFFLINE === "true";
+  const minConfidence = parseMinConfidence(process.env.INPUT_MIN_CONFIDENCE);
 
   const output = await runAction({
     mode,
@@ -69,6 +153,7 @@ async function main(): Promise<void> {
     targets,
     ...(step ? { step } : {}),
     offline,
+    ...(minConfidence !== undefined ? { minConfidence } : {}),
   });
 
   const githubOutputPath = process.env.GITHUB_OUTPUT;
@@ -77,10 +162,20 @@ async function main(): Promise<void> {
     if (output.grade) {
       lines.push(`grade=${output.grade}`);
     }
+    if (output.confidence !== undefined) {
+      lines.push(`confidence=${String(output.confidence)}`);
+    }
+    if (output.passed !== undefined) {
+      lines.push(`passed=${String(output.passed)}`);
+    }
     lines.push(`report-markdown<<NEWLEAF_EOF\n${output.reportMarkdown}\nNEWLEAF_EOF`);
     await appendFile(githubOutputPath, `${lines.join("\n")}\n`, "utf8");
   } else {
     process.stdout.write(`${output.reportMarkdown}\n`);
+  }
+
+  if (output.passed === false) {
+    process.exitCode = 1;
   }
 }
 
