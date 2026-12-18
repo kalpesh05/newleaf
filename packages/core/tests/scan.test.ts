@@ -256,4 +256,36 @@ describe("newleaf scan engine", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("classifies lockfile dev:true packages not in package.json as transitive", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-trans-dev-"));
+    try {
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "trans-dev",
+          version: "1.0.0",
+          devDependencies: { eslint: "8.57.0" },
+        }),
+      );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            "": { devDependencies: { eslint: "8.57.0" } },
+            "node_modules/eslint": { version: "8.57.0", dev: true },
+            "node_modules/code-point-at": { version: "1.1.0", dev: true },
+          },
+        }),
+      );
+      const result = await runScan({ projectRoot: dir, offline: true });
+      const eslintDep = result.dependencies.find((d) => d.name === "eslint");
+      const transDep = result.dependencies.find((d) => d.name === "code-point-at");
+      expect(eslintDep?.kind).toBe("dev");
+      expect(transDep?.kind).toBe("transitive");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

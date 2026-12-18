@@ -3099,6 +3099,81 @@ describe("planner", () => {
     }
   });
 
+  it("gates @types/express@5 major upgrade when express@4 is not upgrading to v5", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-types-companion-"));
+    try {
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "express-app",
+          version: "1.0.0",
+          dependencies: { express: "^4.17.1" },
+          devDependencies: { "@types/express": "^4.17.21" },
+        }),
+      );
+      await writeFile(
+        join(dir, "package-lock.json"),
+        JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            "": {
+              dependencies: { express: "^4.17.1" },
+              devDependencies: { "@types/express": "^4.17.21" },
+            },
+            "node_modules/express": { version: "4.17.1" },
+            "node_modules/@types/express": { version: "4.17.21", dev: true },
+          },
+        }),
+      );
+
+      const plan = await runPlan({
+        projectRoot: dir,
+        all: true,
+        safeMajorsOnly: true,
+        packDirs: [PACKS_DIR],
+        scanOptions: {
+          registryClient: {
+            getPackageSummary: (name) => {
+              if (name === "express") {
+                return Promise.resolve({
+                  name,
+                  latest: "4.21.2",
+                  latestPublishedAt: "2026-10-01T00:00:00Z",
+                  hasProvenance: true,
+                  installScripts: [],
+                  maintainersChanged: false,
+                });
+              }
+              if (name === "@types/express") {
+                return Promise.resolve({
+                  name,
+                  latest: "5.0.6",
+                  latestPublishedAt: "2026-10-01T00:00:00Z",
+                  hasProvenance: true,
+                  installScripts: [],
+                  maintainersChanged: false,
+                });
+              }
+              return Promise.resolve(undefined);
+            },
+          },
+          osvClient: OFFLINE_MOCKS.osvClient,
+          eolClient: OFFLINE_MOCKS.eolClient,
+        },
+        now: FIXED_NOW,
+      });
+
+      const byName = new Map((plan.dependencyAudit ?? []).map((d) => [d.name, d]));
+      expect(byName.get("@types/express")?.tier).toBe("peer-conflict");
+      expect(byName.get("@types/express")?.reason).toContain("exceeds express@4.");
+      expect(
+        plan.steps.some((s) => s.dependencyChanges.some((d) => d.name === "@types/express")),
+      ).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("v68: emits ambient declare var for undeclared legacy JS identifiers like userCurrency without touching standard globals", async () => {
     const dir = await mkdtemp(join(tmpdir(), "newleaf-v68-undecl-"));
     const phase2 = join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs");

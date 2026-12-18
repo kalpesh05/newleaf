@@ -508,6 +508,20 @@ function buildAllPackageSteps(
         );
       }
     }
+    if (dep.name.startsWith("@types/")) {
+      const rawTypeName = dep.name.slice("@types/".length);
+      const runtimePkg = rawTypeName.includes("__")
+        ? `@${rawTypeName.replace("__", "/")}`
+        : rawTypeName;
+      const runtimeTarget = targetPeerVersions.get(runtimePkg);
+      const runtimeCur = directDeps.find((d) => d.name === runtimePkg)?.current;
+      const runtimeCoerced = semver.coerce(runtimeTarget ?? runtimeCur);
+      if (runtimeCoerced && semver.major(selectedCoerced) > semver.major(runtimeCoerced)) {
+        peerConflicts.push(
+          `${dep.name}@${selectedCoerced.version} major ${String(semver.major(selectedCoerced))} exceeds ${runtimePkg}@${runtimeCoerced.version}`,
+        );
+      }
+    }
     if (dep.deprecated) {
       peerConflicts.push(`deprecated: ${dep.deprecated}`);
     }
@@ -546,7 +560,10 @@ function buildAllPackageSteps(
       if (peerConflicts.length > 0) {
         patchMinorBlockers.push(`${dep.name}: ${peerConflicts.join("; ")}`);
       }
-    } else if (safeMajorsOnly && tier === "major-gated") {
+    } else if (
+      safeMajorsOnly &&
+      (tier === "peer-conflict" || (tier === "major-gated" && !isPackBacked))
+    ) {
       warnings.push(
         `Gated unbacked major upgrade ${dep.name} ${dep.current} -> ${decision.selectedVersion} (--safe-majors).`,
       );

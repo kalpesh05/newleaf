@@ -58,15 +58,12 @@ const NATIVE_DEP_MARKERS = new Set([
 function resolveKind(
   name: string,
   pkg: PackageJson,
-  flags: { dev?: boolean; optional?: boolean; peer?: boolean },
+  _flags: { dev?: boolean; optional?: boolean; peer?: boolean },
 ): DependencyInfo["kind"] {
   if (pkg.dependencies?.[name]) return "dep";
   if (pkg.devDependencies?.[name]) return "dev";
   if (pkg.peerDependencies?.[name]) return "peer";
   if (pkg.optionalDependencies?.[name]) return "optional";
-  if (flags.dev) return "dev";
-  if (flags.optional) return "optional";
-  if (flags.peer) return "peer";
   return "transitive";
 }
 
