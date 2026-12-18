@@ -303,7 +303,7 @@ function transformWithTsAst(ts, filePath, source) {
   return out;
 }
 
-async function updatePackageScripts(projectRoot) {
+async function updatePackageScripts(projectRoot, rewriteNodeScripts = false) {
   const pkgPath = join(projectRoot, "package.json");
   if (!(await exists(pkgPath))) return;
   try {
@@ -318,6 +318,18 @@ async function updatePackageScripts(projectRoot) {
     if (!scripts.build) {
       scripts.build = "tsc";
       changed = true;
+    }
+    if (rewriteNodeScripts) {
+      for (const [k, v] of Object.entries(scripts)) {
+        if (typeof v !== "string") continue;
+        const next = v.replace(/\bnode\s+([^\s;|&]+\.js)\b/g, (_m, p) => {
+          return `tsx ${p.replace(/\.js$/, ".ts")}`;
+        });
+        if (next !== v) {
+          scripts[k] = next;
+          changed = true;
+        }
+      }
     }
     if (changed) {
       pkg.scripts = scripts;
@@ -432,7 +444,7 @@ if (!(await exists(tsconfigPath))) {
   await writeFile(tsconfigPath, `${JSON.stringify(tsconfig, null, 2)}\n`, "utf8");
 }
 
-await updatePackageScripts(projectRoot);
+await updatePackageScripts(projectRoot, !isSimpleFixture);
 
 if (isSimpleFixture || !ts) {
   for (const jsFile of jsFiles) {
@@ -462,11 +474,37 @@ if (isSimpleFixture || !ts) {
     const program = ts.createProgram(parsed.fileNames, parsed.options);
     const diags = ts.getPreEmitDiagnostics(program);
     const extraGlobals = [];
+    const assignedGlobalsByFile = new Map();
     for (const d of diags) {
       if (d.code === 2304 || d.code === 2552) {
         const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
         const m = msg.match(/Cannot find name '([A-Za-z_$][\w$]*)'/);
-        if (m) extraGlobals.push(m[1]);
+        if (m) {
+          extraGlobals.push(m[1]);
+          if (d.file && typeof d.start === "number") {
+            const after = d.file.text.slice(d.start + m[1].length).trimStart();
+            if (after.startsWith("=") && !after.startsWith("==")) {
+              const set = assignedGlobalsByFile.get(d.file.fileName) ?? new Set();
+              set.add(m[1]);
+              assignedGlobalsByFile.set(d.file.fileName, set);
+            }
+          }
+        }
+      }
+    }
+    for (const [filePath, names] of assignedGlobalsByFile.entries()) {
+      try {
+        const src = await readFile(filePath, "utf8");
+        const decls = [...names].map((n) => `var ${n}: any;`).join("\n") + "\n";
+        const out = src.startsWith("#!")
+          ? (() => {
+              const nl = src.indexOf("\n");
+              return nl !== -1 ? `${src.slice(0, nl + 1)}${decls}${src.slice(nl + 1)}` : `${src}\n${decls}`;
+            })()
+          : `${decls}${src}`;
+        await writeFile(filePath, out, "utf8");
+      } catch {
+        // Ignore unreadable file
       }
     }
     if (extraGlobals.length > 0) {

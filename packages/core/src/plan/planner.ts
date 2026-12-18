@@ -1229,9 +1229,11 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
   if (options.writePlan !== false) {
     const planPath = join(root, ".newleaf", "plan.json");
     const planMdPath = join(root, ".newleaf", "plan.md");
+    const statePath = join(root, ".newleaf", "state.json");
     await mkdir(dirname(planPath), { recursive: true });
     await writeFile(planPath, `${JSON.stringify(plan, null, 2)}\n`, "utf8");
     await writeFile(planMdPath, renderUpgradePlanMarkdown(plan), "utf8");
+    await rm(statePath, { force: true });
   }
 
   return plan;
