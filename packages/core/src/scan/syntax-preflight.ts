@@ -8,7 +8,18 @@ export interface SourceSyntaxIssue {
   message: string;
 }
 
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", ".newleaf", "public"]);
+const SKIP_DIRS = new Set([
+  "node_modules",
+  ".git",
+  "dist",
+  "build",
+  ".next",
+  ".newleaf",
+  "public",
+  "docs",
+  "coverage",
+  "boilerPlateDatabases",
+]);
 
 async function walkSourceFiles(dir: string): Promise<string[]> {
   const files: string[] = [];

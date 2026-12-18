@@ -719,7 +719,8 @@ export function buildRefactorTargetsForTarget(
     }
 
     if (normalized.includes("express-to-nestjs")) {
-      if (comp.frameworkPatterns.includes("express-routes") && comp.isOversized) {
+      const isTestFile = /(^|\/)tests?\//i.test(comp.file) || /\.(test|spec)\.[jt]sx?$/i.test(comp.file);
+      if (!isTestFile && comp.frameworkPatterns.includes("express-routes") && comp.isOversized) {
         targets.push({
           file: comp.file,
           kind: "split-controller-service",
@@ -901,12 +902,13 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
           `Detected ${String(arch.ssrRoutes.length)} SSR route(s) and ${String(arch.csrRoutes.length)} CSR route(s).`,
         );
       }
-      if (arch.authGuards.length > 0) {
+      const isNextTarget = migrationPack.manifest.id.toLowerCase().includes("next");
+      if (isNextTarget && arch.authGuards.length > 0) {
         blockers.push(
           `Detected ${String(arch.authGuards.length)} auth guard/redirect pattern(s) (${[...new Set(arch.authGuards.map((g) => g.kind))].join(", ")}) — verify login/dashboard redirect parity in middleware or root layout.`,
         );
       }
-      if (arch.clientEnvVars.length > 0) {
+      if (isNextTarget && arch.clientEnvVars.length > 0) {
         blockers.push(
           `Client code reads non-NEXT_PUBLIC_ env vars (${arch.clientEnvVars.slice(0, 8).join(", ")}) — expose via NEXT_PUBLIC_ or next.config.mjs env.`,
         );
