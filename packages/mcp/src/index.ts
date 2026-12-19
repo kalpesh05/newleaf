@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -30,11 +30,19 @@ import {
 } from "newleaf-core";
 import { z } from "zod";
 import { buildAiHandoffSummary, type AiHandoffSummary } from "./handoff.js";
+import {
+  assertDisjointOutDir,
+  assertSafeStepId,
+  assertSafeTargets,
+  assertSafeWorkspacePath,
+} from "./security.js";
 
 export * from "./handoff.js";
+export * from "./security.js";
 
 export async function executeAnalyzeTool(args: { projectRoot: string }): Promise<ReadinessReport> {
-  return runAnalyze({ projectRoot: resolve(args.projectRoot) });
+  const projectRoot = assertSafeWorkspacePath(args.projectRoot, { mustExist: true });
+  return runAnalyze({ projectRoot });
 }
 
 export async function executeApplyStepTool(args: {
@@ -44,6 +52,8 @@ export async function executeApplyStepTool(args: {
   dryRun?: boolean | undefined;
   skipInstall?: boolean | undefined;
 }): Promise<StepResult> {
+  const projectRoot = assertSafeWorkspacePath(args.projectRoot, { mustExist: true });
+  const stepId = assertSafeStepId(args.stepId);
   if (args.confirm !== true) {
     throw new NewLeafError({
       code: "E_CONFIG_INVALID",
@@ -53,8 +63,8 @@ export async function executeApplyStepTool(args: {
     });
   }
   return runApply({
-    projectRoot: resolve(args.projectRoot),
-    stepId: args.stepId,
+    projectRoot,
+    stepId,
     ...(args.dryRun !== undefined ? { dryRun: args.dryRun } : {}),
     ...(args.skipInstall !== undefined ? { skipInstall: args.skipInstall } : {}),
   });
@@ -86,13 +96,19 @@ export async function executeApplyAllTool(args: {
     });
   }
 
-  const sourceRoot = resolve(args.projectRoot);
-  const workspaceRoot = args.outDir
-    ? await prepareOutDirWorkspace({
-        sourceRoot,
-        outDir: resolve(args.outDir),
-      })
-    : sourceRoot;
+  const sourceRoot = assertSafeWorkspacePath(args.projectRoot, { mustExist: true });
+  let workspaceRoot = sourceRoot;
+  if (args.outDir !== undefined) {
+    const safeOutDir = assertSafeWorkspacePath(args.outDir, {
+      label: "outDir",
+      mustExist: false,
+    });
+    assertDisjointOutDir(sourceRoot, safeOutDir);
+    workspaceRoot = await prepareOutDirWorkspace({
+      sourceRoot,
+      outDir: safeOutDir,
+    });
+  }
 
   const config = await loadConfig(workspaceRoot);
   const results = await runApplyAll({
@@ -143,7 +159,7 @@ export interface VerifyToolResult {
 }
 
 export async function executeVerifyTool(args: { projectRoot: string }): Promise<VerifyToolResult> {
-  const root = resolve(args.projectRoot);
+  const root = assertSafeWorkspacePath(args.projectRoot, { mustExist: true });
   const { context } = await detectProject(root);
   const config = await loadConfig(root);
   const results = await runVerifiers({
@@ -205,7 +221,7 @@ export async function executeReportTool(args: {
   mode: "status" | "state" | "scan-md" | "verify-receipt" | "ai-handoff";
   offline?: boolean | undefined;
 }): Promise<string> {
-  const root = resolve(args.projectRoot);
+  const root = assertSafeWorkspacePath(args.projectRoot, { mustExist: true });
   if (args.mode === "scan-md") {
     const scan = await runScan({
       projectRoot: root,
@@ -275,8 +291,9 @@ export function createNewLeafMcpServer(): McpServer {
       },
     },
     async ({ projectRoot, offline }) => {
+      const safeRoot = assertSafeWorkspacePath(projectRoot, { mustExist: true });
       const result = await runScan({
-        projectRoot: resolve(projectRoot),
+        projectRoot: safeRoot,
         ...(offline !== undefined ? { offline } : {}),
       });
       return {
@@ -298,9 +315,11 @@ export function createNewLeafMcpServer(): McpServer {
       },
     },
     async ({ projectRoot, targets, all, offline, writePlan }) => {
+      const safeRoot = assertSafeWorkspacePath(projectRoot, { mustExist: true });
+      const safeTargets = assertSafeTargets(targets);
       const plan = await runPlan({
-        projectRoot: resolve(projectRoot),
-        ...(targets !== undefined ? { targets } : {}),
+        projectRoot: safeRoot,
+        ...(safeTargets !== undefined ? { targets: safeTargets } : {}),
         ...(all !== undefined ? { all } : {}),
         scanOptions: { ...(offline !== undefined ? { offline } : {}) },
         ...(writePlan !== undefined ? { writePlan } : {}),

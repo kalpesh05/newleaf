@@ -1,9 +1,13 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, realpathSync } from "node:fs";
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runPlan } from "newleaf-core";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  assertSafeStepId,
+  assertSafeTargets,
+  assertSafeWorkspacePath,
   buildAiHandoffSummary,
   createNewLeafMcpServer,
   executeAnalyzeTool,
@@ -254,7 +258,7 @@ describe("newleaf mcp server", () => {
       ts: true,
     });
 
-    expect(applied.workspaceRoot).toBe(outDir);
+    expect(applied.workspaceRoot).toBe(realpathSync(outDir));
     expect(applied.results.length).toBeGreaterThan(0);
     expect(applied.aiHandoff).toBeDefined();
     expect(applied.receiptPath).toContain("verify.md");
@@ -267,4 +271,82 @@ describe("newleaf mcp server", () => {
     const outPkgAfter = await readFile(join(outDir, "package.json"), "utf8");
     expect(outPkgAfter).toContain('"next"');
   }, 30000);
+
+  describe("security guardrails (adversarial)", () => {
+    it("rejects filesystem root and null-byte path injection", async () => {
+      await expect(executeAnalyzeTool({ projectRoot: "/" })).rejects.toMatchObject({
+        name: "NewLeafError",
+        code: "E_CONFIG_INVALID",
+      });
+      await expect(executeAnalyzeTool({ projectRoot: "/tmp/evil\0path" })).rejects.toMatchObject({
+        name: "NewLeafError",
+        code: "E_CONFIG_INVALID",
+      });
+    });
+
+    it("rejects overlapping outDir inside source projectRoot", async () => {
+      const sourceDir = await mkdtemp(join(tmpdir(), "newleaf-mcp-overlap-"));
+      tempDirs.push(sourceDir);
+      await writeFile(join(sourceDir, "package.json"), '{"name":"a","version":"1.0.0"}', "utf8");
+
+      await expect(
+        executeApplyAllTool({
+          projectRoot: sourceDir,
+          outDir: join(sourceDir, "migrated"),
+          confirm: true,
+        }),
+      ).rejects.toMatchObject({
+        name: "NewLeafError",
+        code: "E_CONFIG_INVALID",
+      });
+    });
+
+    it("blocks symlink escapes outside NEWLEAF_MCP_ALLOWED_ROOTS", async () => {
+      const allowedRoot = await mkdtemp(join(tmpdir(), "newleaf-allowed-"));
+      const outsideDir = await mkdtemp(join(tmpdir(), "newleaf-outside-"));
+      tempDirs.push(allowedRoot, outsideDir);
+
+      const escapeLink = join(allowedRoot, "escape-link");
+      await symlink(outsideDir, escapeLink);
+
+      expect(() =>
+        assertSafeWorkspacePath(escapeLink, {
+          mustExist: true,
+          allowedRoots: [allowedRoot],
+        }),
+      ).toThrow(/NEWLEAF_MCP_ALLOWED_ROOTS/);
+    });
+
+    it("rejects path traversal and flag injection in stepId and targets", () => {
+      expect(() => assertSafeStepId("../etc/passwd")).toThrow();
+      expect(() => assertSafeStepId("--evil")).toThrow();
+      expect(() => assertSafeTargets(["--upload-to-evil"])).toThrow();
+      expect(() => assertSafeTargets(["../../secret"])).toThrow();
+      expect(assertSafeStepId("s1")).toBe("s1");
+      expect(assertSafeTargets(["react-to-nextjs", "node@22"])).toEqual([
+        "react-to-nextjs",
+        "node@22",
+      ]);
+    });
+
+    it("does not copy symlinks into outDir workspace", async () => {
+      const sourceDir = await mkdtemp(join(tmpdir(), "newleaf-sym-src-"));
+      const outsideSecret = await mkdtemp(join(tmpdir(), "newleaf-sym-secret-"));
+      const outDir = await mkdtemp(join(tmpdir(), "newleaf-sym-out-"));
+      tempDirs.push(sourceDir, outsideSecret, outDir);
+
+      await writeFile(join(outsideSecret, "secret.txt"), "TOP_SECRET", "utf8");
+      await writeFile(
+        join(sourceDir, "package.json"),
+        JSON.stringify({ name: "sym-app", version: "1.0.0" }),
+        "utf8",
+      );
+      await symlink(join(outsideSecret, "secret.txt"), join(sourceDir, "leaked.txt"));
+
+      const { prepareOutDirWorkspace } = await import("newleaf-core");
+      await prepareOutDirWorkspace({ sourceRoot: sourceDir, outDir });
+      expect(existsSync(join(outDir, "package.json"))).toBe(true);
+      expect(existsSync(join(outDir, "leaked.txt"))).toBe(false);
+    });
+  });
 });

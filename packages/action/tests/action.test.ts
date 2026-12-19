@@ -111,4 +111,34 @@ describe("newleaf github action", () => {
       }),
     ).rejects.toThrow("INPUT_STEP is required when mode=apply");
   });
+
+  it("rejects filesystem root, invalid stepId, and flag-injected targets", async () => {
+    await expect(
+      runAction({
+        mode: "analyze",
+        directory: "/",
+        targets: [],
+        offline: true,
+      }),
+    ).rejects.toThrow(/filesystem root/);
+
+    await expect(
+      runAction({
+        mode: "plan",
+        directory: resolve(FIXTURES_DIR, "express-old-node"),
+        targets: ["--evil"],
+        offline: true,
+      }),
+    ).rejects.toThrow(/Invalid upgrade target/);
+
+    await expect(
+      runAction({
+        mode: "apply",
+        directory: resolve(FIXTURES_DIR, "express-old-node"),
+        targets: [],
+        step: "../evil",
+        offline: true,
+      }),
+    ).rejects.toThrow(/Invalid step ID/);
+  });
 });

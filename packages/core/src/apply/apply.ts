@@ -1,6 +1,7 @@
+import { lstatSync } from "node:fs";
 import { access, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { formatDryRunPreview } from "../pipeline/diff-writer.js";
 import type { FileChange } from "../pipeline/plugin-api.js";
 import { loadConfig, type NewLeafConfig } from "../config.js";
@@ -533,11 +534,28 @@ export async function prepareOutDirWorkspace(options: {
 }): Promise<string> {
   const src = resolve(options.sourceRoot);
   const dest = resolve(options.outDir);
+  const rel = relative(src, dest);
+  if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
+    throw new NewLeafError({
+      code: "E_CONFIG_INVALID",
+      message: `outDir (${dest}) cannot be the same as or nested inside sourceRoot (${src}).`,
+      likelyCause:
+        "Recursive workspace copy would overwrite or infinitely nest inside the source repo.",
+      nextStep: "Choose an outDir outside sourceRoot (e.g., ../my-app-migrated).",
+    });
+  }
   const SKIP = new Set(["node_modules", ".git", "dist", "build", ".next", ".newleaf", "coverage"]);
 
   await cp(src, dest, {
     recursive: true,
-    filter: (itemPath) => !SKIP.has(basename(itemPath)),
+    filter: (itemPath) => {
+      if (SKIP.has(basename(itemPath))) return false;
+      try {
+        return !lstatSync(itemPath).isSymbolicLink();
+      } catch {
+        return false;
+      }
+    },
   });
 
   // Copy plan.json if it exists so apply can run immediately in the new folder

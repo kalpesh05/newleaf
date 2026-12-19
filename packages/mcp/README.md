@@ -47,3 +47,8 @@ Or if running from a local monorepo build:
 ## Agent Skill
 
 See [SKILL.md](./SKILL.md) for the step-by-step agent workflow (`analyze` → `plan` → `apply_all` → resolve `aiHandoff` → `verify`).
+
+## Security Hardening
+
+- **Workspace Confinement:** Set `NEWLEAF_MCP_ALLOWED_ROOTS=/path/to/workspaces` (comma-separated) in the MCP `env` block to restrict all tool operations (`projectRoot` and `outDir`) to approved directories, blocking path traversal and symlink escapes.
+- **Built-in Guardrails:** Rejects filesystem roots (`/`), null-byte/control-character paths, overlapping `outDir` paths, symlinks during `outDir` copy, and malformed `stepId` / `targets` parameters. Mutating tools (`apply_all`, `apply_step`) require `confirm: true`.

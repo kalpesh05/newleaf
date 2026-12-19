@@ -1,5 +1,5 @@
 import { appendFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { parse, resolve } from "node:path";
 import {
   detectProject,
   loadConfig,
@@ -33,12 +33,39 @@ export interface ActionOutput {
   reportMarkdown: string;
 }
 
+const STEP_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const TARGET_PATTERN = /^[a-zA-Z0-9@][a-zA-Z0-9@._/-]{0,127}$/;
+
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function validateActionInputs(raw: ActionInputs): ActionInputs {
   if (!VALID_MODES.has(raw.mode)) {
     throw new Error(`Invalid action mode: ${raw.mode}`);
   }
-  if (typeof raw.directory !== "string" || raw.directory.trim() === "") {
-    throw new Error("Action directory must be a non-empty string.");
+  if (
+    typeof raw.directory !== "string" ||
+    raw.directory.trim() === "" ||
+    hasControlChars(raw.directory)
+  ) {
+    throw new Error("Action directory must be a non-empty string without control characters.");
+  }
+  const resolvedDir = resolve(raw.directory);
+  if (resolvedDir === parse(resolvedDir).root) {
+    throw new Error(`Refusing to run action on filesystem root: ${resolvedDir}`);
+  }
+  if (raw.step !== undefined && !STEP_ID_PATTERN.test(raw.step)) {
+    throw new Error(`Invalid step ID: "${raw.step}"`);
+  }
+  for (const target of raw.targets) {
+    if (!TARGET_PATTERN.test(target) || target.includes("..")) {
+      throw new Error(`Invalid upgrade target: "${target}"`);
+    }
   }
   if (
     raw.minConfidence !== undefined &&
