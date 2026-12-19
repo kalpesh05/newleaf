@@ -110,6 +110,17 @@ function toSlug(str) {
     .join("-");
 }
 
+function normalizeDomainSlug(rawSlug) {
+  if (rawSlug === "interface-auth-routes") return "auth";
+  if (rawSlug === "interface-domain-routes") return "domains";
+  if (rawSlug === "interface-user-routes") return "users";
+  if (rawSlug === "swagger-setup") return "api-docs";
+  return rawSlug
+    .replace(/^interface-/, "")
+    .replace(/-routes?$/, "")
+    .replace(/-controller$/, "") || rawSlug;
+}
+
 function sanitizeMethodName(httpMethod, routePath, index) {
   const cleanPath = routePath
     .replace(/^\/+/, "")
@@ -176,7 +187,6 @@ async function scanMountPrefixes(ts, sourceFiles) {
     const kind = file.endsWith(".ts") ? ts.ScriptKind.TS : ts.ScriptKind.JS;
     const sf = ts.createSourceFile(file, source, ts.ScriptTarget.ES2022, true, kind);
 
-    // Map local identifier -> required relative path
     const varToPath = new Map();
     function collectRequires(node) {
       if (
@@ -296,6 +306,25 @@ async function ensureNestTsconfig(projectRoot) {
   return rootDir === "." ? `${outDir}/src/nest/main.js` : `${outDir}/main.js`;
 }
 
+async function ensureNestCliJson(projectRoot) {
+  const nestCliPath = join(projectRoot, "nest-cli.json");
+  if (await exists(nestCliPath)) return;
+  await writeFile(
+    nestCliPath,
+    `${JSON.stringify(
+      {
+        $schema: "https://json.schemastore.org/nest-cli",
+        collection: "@nestjs/schematics",
+        sourceRoot: "src/nest",
+        entryFile: "main",
+      },
+      null,
+      2,
+    )}\n`,
+    "utf8",
+  );
+}
+
 async function ensureNestScripts(projectRoot, mainOutPath = "dist/main.js") {
   const pkgPath = join(projectRoot, "package.json");
   if (!(await exists(pkgPath))) return;
@@ -325,42 +354,14 @@ async function ensureNestScripts(projectRoot, mainOutPath = "dist/main.js") {
   }
 }
 
-const projectRoot = resolve(process.argv[2] ?? process.cwd());
-const nestDir = join(projectRoot, "src", "nest");
-await mkdir(nestDir, { recursive: true });
-
-const controllerPath = join(nestDir, "health.controller.ts");
-if (!(await exists(controllerPath))) {
-  await writeFile(
-    controllerPath,
-    `import { Controller, Get } from "@nestjs/common";
-
-@Controller("health")
-export class HealthController {
-  @Get()
-  check() {
-    return { ok: true };
+async function writeCommonArchitecture(nestDir) {
+  const commonDir = join(nestDir, "common");
+  const dirs = ["filters", "guards", "decorators", "interceptors"];
+  for (const d of dirs) {
+    await mkdir(join(commonDir, d), { recursive: true });
   }
-}
-`,
-    "utf8",
-  );
-}
 
-const ts = await loadTypeScript(projectRoot);
-const sourceFiles = (await walkSourceFiles(projectRoot)).filter(
-  (f) => !f.startsWith(nestDir),
-);
-
-const generatedModules = [];
-
-if (ts && sourceFiles.length > 0) {
-  const mainOutPath = await ensureNestTsconfig(projectRoot);
-  await ensureNestScripts(projectRoot, mainOutPath);
-
-  const filtersDir = join(nestDir, "filters");
-  await mkdir(filtersDir, { recursive: true });
-  const filterPath = join(filtersDir, "all-exceptions.filter.ts");
+  const filterPath = join(commonDir, "filters", "all-exceptions.filter.ts");
   if (!(await exists(filterPath))) {
     await writeFile(
       filterPath,
@@ -397,6 +398,144 @@ export class AllExceptionsFilter implements ExceptionFilter {
     );
   }
 
+  const publicDecPath = join(commonDir, "decorators", "public.decorator.ts");
+  if (!(await exists(publicDecPath))) {
+    await writeFile(
+      publicDecPath,
+      `import { SetMetadata } from "@nestjs/common";
+
+export const IS_PUBLIC_KEY = "isPublic";
+export const Public = () => SetMetadata(IS_PUBLIC_KEY, true);
+`,
+      "utf8",
+    );
+  }
+
+  const currentUserPath = join(commonDir, "decorators", "current-user.decorator.ts");
+  if (!(await exists(currentUserPath))) {
+    await writeFile(
+      currentUserPath,
+      `import { createParamDecorator, type ExecutionContext } from "@nestjs/common";
+
+export const CurrentUser = createParamDecorator(
+  (_data: unknown, ctx: ExecutionContext) => {
+    const req = ctx.switchToHttp().getRequest<{ user?: unknown }>();
+    return req.user;
+  },
+);
+`,
+      "utf8",
+    );
+  }
+
+  const authGuardPath = join(commonDir, "guards", "auth.guard.ts");
+  if (!(await exists(authGuardPath))) {
+    await writeFile(
+      authGuardPath,
+      `import {
+  type CanActivate,
+  type ExecutionContext,
+  Injectable,
+  UnauthorizedException,
+} from "@nestjs/common";
+import { Reflector } from "@nestjs/core";
+import { IS_PUBLIC_KEY } from "../decorators/public.decorator";
+
+@Injectable()
+export class AuthGuard implements CanActivate {
+  constructor(private readonly reflector: Reflector) {}
+
+  canActivate(context: ExecutionContext): boolean {
+    const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (isPublic) return true;
+
+    const req = context.switchToHttp().getRequest<{
+      user?: unknown;
+      headers?: Record<string, string | string[] | undefined>;
+    }>();
+    const hasAuthHeader = Boolean(req.headers?.authorization);
+    if (!req.user && !hasAuthHeader) {
+      throw new UnauthorizedException("Missing authentication credentials");
+    }
+    return true;
+  }
+}
+`,
+      "utf8",
+    );
+  }
+
+  const loggingInterceptorPath = join(commonDir, "interceptors", "logging.interceptor.ts");
+  if (!(await exists(loggingInterceptorPath))) {
+    await writeFile(
+      loggingInterceptorPath,
+      `import {
+  type CallHandler,
+  type ExecutionContext,
+  Injectable,
+  Logger,
+  type NestInterceptor,
+} from "@nestjs/common";
+import { type Observable, tap } from "rxjs";
+
+@Injectable()
+export class LoggingInterceptor implements NestInterceptor {
+  private readonly logger = new Logger(LoggingInterceptor.name);
+
+  intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
+    const req = context.switchToHttp().getRequest<{ method?: string; url?: string }>();
+    const startedAt = Date.now();
+    return next.handle().pipe(
+      tap(() => {
+        this.logger.log(\`\${req.method ?? "HTTP"} \${req.url ?? "/"} (\${String(Date.now() - startedAt)}ms)\`);
+      }),
+    );
+  }
+}
+`,
+      "utf8",
+    );
+  }
+}
+
+const projectRoot = resolve(process.argv[2] ?? process.cwd());
+const nestDir = join(projectRoot, "src", "nest");
+await mkdir(nestDir, { recursive: true });
+
+const controllerPath = join(nestDir, "health.controller.ts");
+if (!(await exists(controllerPath))) {
+  await writeFile(
+    controllerPath,
+    `import { Controller, Get } from "@nestjs/common";
+
+@Controller("health")
+export class HealthController {
+  @Get()
+  check() {
+    return { ok: true };
+  }
+}
+`,
+    "utf8",
+  );
+}
+
+const ts = await loadTypeScript(projectRoot);
+const sourceFiles = (await walkSourceFiles(projectRoot)).filter(
+  (f) => !f.startsWith(nestDir),
+);
+
+const generatedModules = [];
+
+if (ts && sourceFiles.length > 0) {
+  const mainOutPath = await ensureNestTsconfig(projectRoot);
+  await ensureNestCliJson(projectRoot);
+  await ensureNestScripts(projectRoot, mainOutPath);
+  await writeCommonArchitecture(nestDir);
+
   const mountPrefixes = await scanMountPrefixes(ts, sourceFiles);
   const usedSlugs = new Set();
 
@@ -407,8 +546,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     const rel = relative(projectRoot, file);
     const baseName = basename(file).replace(/\.(ts|js)$/i, "");
-    let slug = toSlug(baseName === "index" || baseName === "app" ? rel : baseName);
-    if (!slug) slug = "legacy";
+    const rawSlug = toSlug(baseName === "index" || baseName === "app" ? rel : baseName);
+    let slug = normalizeDomainSlug(rawSlug) || "legacy";
     while (usedSlugs.has(slug)) {
       slug = `${slug}-mod`;
     }
@@ -417,15 +556,34 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const pascal = toPascalCase(slug) || "Legacy";
     const svcProp = `${toCamelCase(slug)}Service`;
     const fileKey = file.replace(/\.(ts|js)$/i, "");
-    const controllerPrefix = mountPrefixes.get(fileKey) ?? "";
+    const inferredMount = mountPrefixes.get(fileKey);
+    const hasAbsoluteVersionPrefix = routes.every((r) => /^\/?api\//i.test(r.path));
+    const controllerPrefix =
+      inferredMount !== undefined
+        ? inferredMount
+        : hasAbsoluteVersionPrefix
+          ? ""
+          : slug;
 
     const modDir = join(nestDir, "modules", slug);
-    await mkdir(modDir, { recursive: true });
+    const dtoDir = join(modDir, "dto");
+    await mkdir(dtoDir, { recursive: true });
+
+    const dtoClassName = `${pascal}PayloadDto`;
+    const dtoFile = join(dtoDir, `${slug}.dto.ts`);
+    if (!(await exists(dtoFile))) {
+      await writeFile(
+        dtoFile,
+        `import { Allow } from "class-validator";\n\nexport class ${dtoClassName} {\n  // TODO: replace @Allow() fields with explicit class-validator rules (@IsString, @IsEmail, etc.)\n  @Allow()\n  payload?: Record<string, unknown>;\n\n  [key: string]: unknown;\n}\n`,
+        "utf8",
+      );
+    }
 
     const decoratorsUsed = new Set(["Controller"]);
     const seenMethods = new Set();
     const ctrlMethods = [];
     const svcMethods = [];
+    let usesBodyDto = false;
 
     for (let i = 0; i < Math.min(routes.length, 40); i++) {
       const r = routes[i];
@@ -454,10 +612,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
         svcTypedArgs.push(`${p}: string`);
       }
       if (hasBody) {
+        usesBodyDto = true;
         decoratorsUsed.add("Body");
-        ctrlArgs.push(`@Body() body: Record<string, unknown>`);
+        ctrlArgs.push(`@Body() body: ${dtoClassName}`);
         svcArgs.push("body");
-        svcTypedArgs.push("body: Record<string, unknown>");
+        svcTypedArgs.push(`body: ${dtoClassName}`);
       } else if (isGet) {
         decoratorsUsed.add("Query");
         ctrlArgs.push(`@Query() query: Record<string, unknown>`);
@@ -486,9 +645,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     const svcFile = join(modDir, `${slug}.service.ts`);
     if (!(await exists(svcFile))) {
+      const dtoImport = usesBodyDto ? `import { type ${dtoClassName} } from "./dto/${slug}.dto";\n` : "";
       await writeFile(
         svcFile,
-        `import { Injectable } from "@nestjs/common";\n\n@Injectable()\nexport class ${pascal}Service {\n${svcMethods.join("\n\n")}\n}\n`,
+        `import { Injectable } from "@nestjs/common";\nimport { ConfigService } from "@nestjs/config";\n${dtoImport}\n@Injectable()\nexport class ${pascal}Service {\n  constructor(private readonly configService: ConfigService) {}\n\n${svcMethods.join("\n\n")}\n}\n`,
         "utf8",
       );
     }
@@ -496,9 +656,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const ctrlFile = join(modDir, `${slug}.controller.ts`);
     if (!(await exists(ctrlFile))) {
       const ctrlDecArg = controllerPrefix ? JSON.stringify(controllerPrefix) : "";
+      const dtoImport = usesBodyDto ? `import { ${dtoClassName} } from "./dto/${slug}.dto";\n` : "";
       await writeFile(
         ctrlFile,
-        `import { ${[...decoratorsUsed].sort().join(", ")} } from "@nestjs/common";\nimport { ${pascal}Service } from "./${slug}.service";\n\n@Controller(${ctrlDecArg})\nexport class ${pascal}Controller {\n  constructor(private readonly ${svcProp}: ${pascal}Service) {}\n\n${ctrlMethods.join("\n\n")}\n}\n`,
+        `import { ${[...decoratorsUsed].sort().join(", ")} } from "@nestjs/common";\n${dtoImport}import { ${pascal}Service } from "./${slug}.service";\n\n@Controller(${ctrlDecArg})\nexport class ${pascal}Controller {\n  constructor(private readonly ${svcProp}: ${pascal}Service) {}\n\n${ctrlMethods.join("\n\n")}\n}\n`,
         "utf8",
       );
     }
@@ -507,7 +668,16 @@ export class AllExceptionsFilter implements ExceptionFilter {
     if (!(await exists(modFile))) {
       await writeFile(
         modFile,
-        `import { Module } from "@nestjs/common";\nimport { ${pascal}Controller } from "./${slug}.controller";\nimport { ${pascal}Service } from "./${slug}.service";\n\n@Module({\n  controllers: [${pascal}Controller],\n  providers: [${pascal}Service],\n})\nexport class ${pascal}Module {}\n`,
+        `import { Module } from "@nestjs/common";\nimport { ${pascal}Controller } from "./${slug}.controller";\nimport { ${pascal}Service } from "./${slug}.service";\n\n@Module({\n  controllers: [${pascal}Controller],\n  providers: [${pascal}Service],\n  exports: [${pascal}Service],\n})\nexport class ${pascal}Module {}\n`,
+        "utf8",
+      );
+    }
+
+    const specFile = join(modDir, `${slug}.controller.spec.ts`);
+    if (!(await exists(specFile))) {
+      await writeFile(
+        specFile,
+        `import { ConfigService } from "@nestjs/config";\nimport { Test } from "@nestjs/testing";\nimport { ${pascal}Controller } from "./${slug}.controller";\nimport { ${pascal}Service } from "./${slug}.service";\n\ndescribe("${pascal}Controller", () => {\n  it("should be defined", async () => {\n    const moduleRef = await Test.createTestingModule({\n      controllers: [${pascal}Controller],\n      providers: [\n        ${pascal}Service,\n        { provide: ConfigService, useValue: { get: () => undefined } },\n      ],\n    }).compile();\n\n    const controller = moduleRef.get(${pascal}Controller);\n    expect(controller).toBeDefined();\n  });\n});\n`,
         "utf8",
       );
     }
@@ -524,12 +694,14 @@ import { ValidationPipe } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { type NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module";
-import { AllExceptionsFilter } from "./filters/all-exceptions.filter";
+import { AllExceptionsFilter } from "./common/filters/all-exceptions.filter";
+import { LoggingInterceptor } from "./common/interceptors/logging.interceptor";
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   app.useGlobalFilters(new AllExceptionsFilter());
+  app.useGlobalInterceptors(new LoggingInterceptor());
   // Mount legacy Express routers during strangler transition:
   // app.use(require("../../v1/app"));
   const port = Number(process.env.PORT ?? 3000);
@@ -568,7 +740,20 @@ export class AppModule {}
     const modList = generatedModules.map((m) => `    ${m.pascal}Module,`).join("\n");
     await writeFile(
       modulePath,
-      `import { Module } from "@nestjs/common";\nimport { HealthController } from "./health.controller";\n${imports}\n\n@Module({\n  imports: [\n${modList}\n  ],\n  controllers: [HealthController],\n})\nexport class AppModule {}\n`,
+      `import { Module } from "@nestjs/common";
+import { ConfigModule } from "@nestjs/config";
+import { HealthController } from "./health.controller";
+${imports}
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ isGlobal: true }),
+${modList}
+  ],
+  controllers: [HealthController],
+})
+export class AppModule {}
+`,
       "utf8",
     );
   }
