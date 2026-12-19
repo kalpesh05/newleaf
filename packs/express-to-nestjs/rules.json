@@ -17,7 +17,10 @@
       "to": "^0.2.2",
       "reason": "Required by NestJS dependency injection."
     },
-    { "name": "rxjs", "to": "^7.8.1", "reason": "Required by NestJS." }
+    { "name": "rxjs", "to": "^7.8.1", "reason": "Required by NestJS." },
+    { "name": "typescript", "to": "^5.7.0", "reason": "TypeScript compiler for NestJS." },
+    { "name": "tsx", "to": "^4.19.0", "reason": "TypeScript runner for nest:start." },
+    { "name": "@types/node", "to": "^22.0.0", "reason": "Node.js type definitions for NestJS." }
   ],
   "incompatible": [],
   "replacements": [],
