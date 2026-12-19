@@ -18,6 +18,8 @@
       "reason": "Required by NestJS dependency injection."
     },
     { "name": "rxjs", "to": "^7.8.1", "reason": "Required by NestJS." },
+    { "name": "class-validator", "to": "^0.14.1", "reason": "Required by NestJS ValidationPipe." },
+    { "name": "class-transformer", "to": "^0.5.1", "reason": "Required by NestJS ValidationPipe." },
     { "name": "typescript", "to": "^5.7.0", "reason": "TypeScript compiler for NestJS." },
     { "name": "tsx", "to": "^4.19.0", "reason": "TypeScript runner for nest:start." },
     { "name": "@types/node", "to": "^22.0.0", "reason": "Node.js type definitions for NestJS." }
