@@ -333,7 +333,7 @@ function evaluatePackBlockers(
     if (comp.onlyIf === "javascript" && scan.project.language === "ts") continue;
 
     const dep = installed.get(comp.name);
-    if (!dep) {
+    if (!dep || (dep.kind === "transitive" && pack.manifest.kind === "migration")) {
       if (pack.manifest.kind === "migration" && comp.to) {
         dependencyChanges.push({ name: comp.name, to: comp.to, action: "add" });
       }
