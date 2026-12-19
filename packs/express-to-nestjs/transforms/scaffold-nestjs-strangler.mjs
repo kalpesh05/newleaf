@@ -291,9 +291,12 @@ async function ensureNestTsconfig(projectRoot) {
   }
 
   await writeFile(tsconfigPath, `${JSON.stringify(tsconfig, null, 2)}\n`, "utf8");
+  const outDir = tsconfig.compilerOptions?.outDir ?? "dist";
+  const rootDir = tsconfig.compilerOptions?.rootDir;
+  return rootDir === "." ? `${outDir}/src/nest/main.js` : `${outDir}/main.js`;
 }
 
-async function ensureNestScripts(projectRoot) {
+async function ensureNestScripts(projectRoot, mainOutPath = "dist/main.js") {
   const pkgPath = join(projectRoot, "package.json");
   if (!(await exists(pkgPath))) return;
   try {
@@ -306,7 +309,11 @@ async function ensureNestScripts(projectRoot) {
       changed = true;
     }
     if (!scripts["nest:start"]) {
-      scripts["nest:start"] = "tsx src/nest/main.ts";
+      scripts["nest:start"] = `tsc && node ${mainOutPath}`;
+      changed = true;
+    }
+    if (!scripts["nest:dev"]) {
+      scripts["nest:dev"] = "tsx watch src/nest/main.ts";
       changed = true;
     }
     if (changed) {
@@ -348,8 +355,8 @@ const sourceFiles = (await walkSourceFiles(projectRoot)).filter(
 const generatedModules = [];
 
 if (ts && sourceFiles.length > 0) {
-  await ensureNestTsconfig(projectRoot);
-  await ensureNestScripts(projectRoot);
+  const mainOutPath = await ensureNestTsconfig(projectRoot);
+  await ensureNestScripts(projectRoot, mainOutPath);
 
   const filtersDir = join(nestDir, "filters");
   await mkdir(filtersDir, { recursive: true });
