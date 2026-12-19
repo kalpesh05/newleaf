@@ -1,6 +1,6 @@
 import { access, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const SKIP_DIRS = new Set([
@@ -23,6 +23,7 @@ const SKIP_DIRS = new Set([
 ]);
 
 const HTTP_METHODS = new Set(["get", "post", "put", "patch", "delete", "options", "head", "all"]);
+const BODY_METHODS = new Set(["post", "put", "patch"]);
 const METHOD_DECORATOR = {
   get: "Get",
   post: "Post",
@@ -82,22 +83,31 @@ async function walkSourceFiles(dir) {
   return files;
 }
 
-function toPascalCase(str) {
+function splitWords(str) {
   return str
+    .replace(/\.(ts|js)$/i, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/[^a-zA-Z0-9]+/g, " ")
     .trim()
     .split(/\s+/)
-    .filter(Boolean)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .filter(Boolean);
+}
+
+function toPascalCase(str) {
+  return splitWords(str)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
     .join("");
 }
 
+function toCamelCase(str) {
+  const pascal = toPascalCase(str);
+  return pascal ? pascal.charAt(0).toLowerCase() + pascal.slice(1) : "service";
+}
+
 function toSlug(str) {
-  return str
-    .replace(/\.(ts|js)$/i, "")
-    .replace(/[^a-zA-Z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .toLowerCase();
+  return splitWords(str)
+    .map((w) => w.toLowerCase())
+    .join("-");
 }
 
 function sanitizeMethodName(httpMethod, routePath, index) {
@@ -108,6 +118,19 @@ function sanitizeMethodName(httpMethod, routePath, index) {
     .trim();
   const suffix = toPascalCase(cleanPath || "root");
   return `${httpMethod.toLowerCase()}${suffix}${index > 0 ? String(index) : ""}`;
+}
+
+function extractPathParams(routePath) {
+  const params = [];
+  const seen = new Set();
+  for (const match of routePath.matchAll(/:([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    const name = match[1];
+    if (!seen.has(name)) {
+      seen.add(name);
+      params.push(name);
+    }
+  }
+  return params;
 }
 
 function extractExpressRoutes(ts, filePath, source) {
@@ -138,6 +161,89 @@ function extractExpressRoutes(ts, filePath, source) {
 
   visit(sf);
   return routes;
+}
+
+async function scanMountPrefixes(ts, sourceFiles) {
+  const prefixByFile = new Map();
+  for (const file of sourceFiles) {
+    if (!/(app|server|index|routes)\.(ts|js)$/i.test(basename(file))) continue;
+    let source;
+    try {
+      source = await readFile(file, "utf8");
+    } catch {
+      continue;
+    }
+    const kind = file.endsWith(".ts") ? ts.ScriptKind.TS : ts.ScriptKind.JS;
+    const sf = ts.createSourceFile(file, source, ts.ScriptTarget.ES2022, true, kind);
+
+    // Map local identifier -> required relative path
+    const varToPath = new Map();
+    function collectRequires(node) {
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.initializer &&
+        ts.isCallExpression(node.initializer) &&
+        ts.isIdentifier(node.initializer.expression) &&
+        node.initializer.expression.text === "require" &&
+        node.initializer.arguments.length >= 1 &&
+        ts.isStringLiteral(node.initializer.arguments[0])
+      ) {
+        const rel = node.initializer.arguments[0].text;
+        if (rel.startsWith(".")) {
+          varToPath.set(node.name.text, resolve(dirname(file), rel).replace(/\.(ts|js)$/i, ""));
+        }
+      }
+      if (
+        ts.isImportDeclaration(node) &&
+        node.importClause?.name &&
+        ts.isStringLiteral(node.moduleSpecifier)
+      ) {
+        const rel = node.moduleSpecifier.text;
+        if (rel.startsWith(".")) {
+          varToPath.set(
+            node.importClause.name.text,
+            resolve(dirname(file), rel).replace(/\.(ts|js)$/i, ""),
+          );
+        }
+      }
+      ts.forEachChild(node, collectRequires);
+    }
+    collectRequires(sf);
+
+    function collectMounts(node) {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === "use" &&
+        node.arguments.length >= 2 &&
+        (ts.isStringLiteral(node.arguments[0]) || ts.isNoSubstitutionTemplateLiteral(node.arguments[0]))
+      ) {
+        const prefix = node.arguments[0].text.replace(/^\/+|\/+$/g, "");
+        for (let i = 1; i < node.arguments.length; i++) {
+          const arg = node.arguments[i];
+          if (ts.isIdentifier(arg) && varToPath.has(arg.text)) {
+            prefixByFile.set(varToPath.get(arg.text), prefix);
+          } else if (
+            ts.isCallExpression(arg) &&
+            ts.isIdentifier(arg.expression) &&
+            arg.expression.text === "require" &&
+            arg.arguments.length >= 1 &&
+            ts.isStringLiteral(arg.arguments[0]) &&
+            arg.arguments[0].text.startsWith(".")
+          ) {
+            prefixByFile.set(
+              resolve(dirname(file), arg.arguments[0].text).replace(/\.(ts|js)$/i, ""),
+              prefix,
+            );
+          }
+        }
+      }
+      ts.forEachChild(node, collectMounts);
+    }
+    collectMounts(sf);
+  }
+  return prefixByFile;
 }
 
 async function ensureNestTsconfig(projectRoot) {
@@ -171,7 +277,11 @@ async function ensureNestTsconfig(projectRoot) {
         experimentalDecorators: true,
         emitDecoratorMetadata: true,
       };
-      if (Array.isArray(existing.include) && !existing.include.includes("src/nest/**/*.ts") && !existing.include.includes("**/*.ts")) {
+      if (
+        Array.isArray(existing.include) &&
+        !existing.include.includes("src/nest/**/*.ts") &&
+        !existing.include.includes("**/*.ts")
+      ) {
         existing.include.push("src/nest/**/*.ts");
       }
       tsconfig = existing;
@@ -241,7 +351,48 @@ if (ts && sourceFiles.length > 0) {
   await ensureNestTsconfig(projectRoot);
   await ensureNestScripts(projectRoot);
 
+  const filtersDir = join(nestDir, "filters");
+  await mkdir(filtersDir, { recursive: true });
+  const filterPath = join(filtersDir, "all-exceptions.filter.ts");
+  if (!(await exists(filterPath))) {
+    await writeFile(
+      filterPath,
+      `import {
+  type ArgumentsHost,
+  Catch,
+  type ExceptionFilter,
+  HttpException,
+  HttpStatus,
+} from "@nestjs/common";
+import { type Response } from "express";
+
+@Catch()
+export class AllExceptionsFilter implements ExceptionFilter {
+  catch(exception: unknown, host: ArgumentsHost) {
+    const ctx = host.switchToHttp();
+    const res = ctx.getResponse<Response>();
+    const status =
+      exception instanceof HttpException
+        ? exception.getStatus()
+        : HttpStatus.INTERNAL_SERVER_ERROR;
+    const message =
+      exception instanceof HttpException
+        ? exception.getResponse()
+        : { statusCode: status, message: "Internal server error" };
+
+    res.status(status).json(
+      typeof message === "string" ? { statusCode: status, message } : message,
+    );
+  }
+}
+`,
+      "utf8",
+    );
+  }
+
+  const mountPrefixes = await scanMountPrefixes(ts, sourceFiles);
   const usedSlugs = new Set();
+
   for (const file of sourceFiles) {
     const content = await readFile(file, "utf8");
     const routes = extractExpressRoutes(ts, file, content);
@@ -257,6 +408,10 @@ if (ts && sourceFiles.length > 0) {
     usedSlugs.add(slug);
 
     const pascal = toPascalCase(slug) || "Legacy";
+    const svcProp = `${toCamelCase(slug)}Service`;
+    const fileKey = file.replace(/\.(ts|js)$/i, "");
+    const controllerPrefix = mountPrefixes.get(fileKey) ?? "";
+
     const modDir = join(nestDir, "modules", slug);
     await mkdir(modDir, { recursive: true });
 
@@ -269,6 +424,7 @@ if (ts && sourceFiles.length > 0) {
       const r = routes[i];
       const dec = METHOD_DECORATOR[r.method] ?? "Get";
       decoratorsUsed.add(dec);
+
       let fnName = sanitizeMethodName(r.method, r.path, 0);
       let suffix = 1;
       while (seenMethods.has(fnName)) {
@@ -276,22 +432,51 @@ if (ts && sourceFiles.length > 0) {
       }
       seenMethods.add(fnName);
 
+      const pathParams = extractPathParams(r.path);
+      const hasBody = BODY_METHODS.has(r.method);
+      const isGet = r.method === "get";
+
+      const ctrlArgs = [];
+      const svcArgs = [];
+      const svcTypedArgs = [];
+
+      for (const p of pathParams) {
+        decoratorsUsed.add("Param");
+        ctrlArgs.push(`@Param(${JSON.stringify(p)}) ${p}: string`);
+        svcArgs.push(p);
+        svcTypedArgs.push(`${p}: string`);
+      }
+      if (hasBody) {
+        decoratorsUsed.add("Body");
+        ctrlArgs.push(`@Body() body: Record<string, unknown>`);
+        svcArgs.push("body");
+        svcTypedArgs.push("body: Record<string, unknown>");
+      } else if (isGet) {
+        decoratorsUsed.add("Query");
+        ctrlArgs.push(`@Query() query: Record<string, unknown>`);
+        svcArgs.push("query");
+        svcTypedArgs.push("query: Record<string, unknown>");
+      }
+
       const nestRoutePath = r.path.replace(/^\/+/, "");
       ctrlMethods.push(
         `  @${dec}(${nestRoutePath ? JSON.stringify(nestRoutePath) : ""})\n` +
-          `  ${fnName}() {\n` +
-          `    return this.${slug.replace(/-/g, "_")}Service.${fnName}();\n` +
+          `  ${fnName}(${ctrlArgs.join(", ")}) {\n` +
+          `    return this.${svcProp}.${fnName}(${svcArgs.join(", ")});\n` +
           `  }`,
       );
       svcMethods.push(
-        `  ${fnName}() {\n` +
+        `  ${fnName}(${svcTypedArgs.join(", ")}) {\n` +
           `    // TODO: port handler from ${rel} (${r.method.toUpperCase()} ${r.path})\n` +
-          `    return { migratedFrom: ${JSON.stringify(rel)}, route: ${JSON.stringify(r.path)} };\n` +
+          `    return {\n` +
+          `      migratedFrom: ${JSON.stringify(rel)},\n` +
+          `      route: ${JSON.stringify(r.path)},\n` +
+          `      ${svcArgs.length > 0 ? `input: { ${svcArgs.join(", ")} },` : ""}\n` +
+          `    };\n` +
           `  }`,
       );
     }
 
-    const svcProp = `${slug.replace(/-/g, "_")}Service`;
     const svcFile = join(modDir, `${slug}.service.ts`);
     if (!(await exists(svcFile))) {
       await writeFile(
@@ -303,9 +488,10 @@ if (ts && sourceFiles.length > 0) {
 
     const ctrlFile = join(modDir, `${slug}.controller.ts`);
     if (!(await exists(ctrlFile))) {
+      const ctrlDecArg = controllerPrefix ? JSON.stringify(controllerPrefix) : "";
       await writeFile(
         ctrlFile,
-        `import { ${[...decoratorsUsed].sort().join(", ")} } from "@nestjs/common";\nimport { ${pascal}Service } from "./${slug}.service";\n\n@Controller()\nexport class ${pascal}Controller {\n  constructor(private readonly ${svcProp}: ${pascal}Service) {}\n\n${ctrlMethods.join("\n\n")}\n}\n`,
+        `import { ${[...decoratorsUsed].sort().join(", ")} } from "@nestjs/common";\nimport { ${pascal}Service } from "./${slug}.service";\n\n@Controller(${ctrlDecArg})\nexport class ${pascal}Controller {\n  constructor(private readonly ${svcProp}: ${pascal}Service) {}\n\n${ctrlMethods.join("\n\n")}\n}\n`,
         "utf8",
       );
     }
@@ -326,7 +512,28 @@ if (ts && sourceFiles.length > 0) {
   if (!(await exists(mainPath))) {
     await writeFile(
       mainPath,
-      `import "reflect-metadata";\nimport { NestFactory } from "@nestjs/core";\nimport { type NestExpressApplication } from "@nestjs/platform-express";\nimport { AppModule } from "./app.module";\n\nasync function bootstrap() {\n  const app = await NestFactory.create<NestExpressApplication>(AppModule);\n  // Mount legacy Express routers during strangler transition:\n  // app.use(require("../../v1/app"));\n  const port = Number(process.env.PORT ?? 3000);\n  await app.listen(port);\n}\n\nbootstrap().catch((err) => {\n  console.error("Failed to start NestJS strangler app:", err);\n  process.exit(1);\n});\n`,
+      `import "reflect-metadata";
+import { ValidationPipe } from "@nestjs/common";
+import { NestFactory } from "@nestjs/core";
+import { type NestExpressApplication } from "@nestjs/platform-express";
+import { AppModule } from "./app.module";
+import { AllExceptionsFilter } from "./filters/all-exceptions.filter";
+
+async function bootstrap() {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+  app.useGlobalFilters(new AllExceptionsFilter());
+  // Mount legacy Express routers during strangler transition:
+  // app.use(require("../../v1/app"));
+  const port = Number(process.env.PORT ?? 3000);
+  await app.listen(port);
+}
+
+bootstrap().catch((err) => {
+  console.error("Failed to start NestJS strangler app:", err);
+  process.exit(1);
+});
+`,
       "utf8",
     );
   }
