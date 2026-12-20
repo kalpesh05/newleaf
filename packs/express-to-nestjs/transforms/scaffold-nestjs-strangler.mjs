@@ -166,6 +166,32 @@ function extractExpressRoutes(ts, filePath, source) {
           });
         }
       }
+    } else if (
+      ts.isArrayLiteralExpression(node) &&
+      node.elements.length >= 2 &&
+      (ts.isStringLiteral(node.elements[0]) || ts.isNoSubstitutionTemplateLiteral(node.elements[0])) &&
+      node.elements[0].text.startsWith("/") &&
+      ts.isPropertyAccessExpression(node.elements[1])
+    ) {
+      // Dynamic route table tuple: ["/api/v1/...", controller.domain.action, ...]
+      const routePath = node.elements[0].text;
+      const targetText = node.elements[1].getText(sf);
+      if (/controller/i.test(targetText)) {
+        const inferredMethod = /\b(create|add|insert|post|login|register|upload|sync|send)\b/i.test(
+          targetText,
+        )
+          ? "post"
+          : /\b(update|edit|patch)\b/i.test(targetText)
+            ? "patch"
+            : /\b(delete|remove)\b/i.test(targetText)
+              ? "delete"
+              : "get";
+        routes.push({
+          method: inferredMethod,
+          path: routePath,
+          targetRef: targetText,
+        });
+      }
     }
     ts.forEachChild(node, visit);
   }
@@ -354,11 +380,116 @@ async function ensureNestScripts(projectRoot, mainOutPath = "dist/main.js") {
   }
 }
 
-async function writeCommonArchitecture(nestDir) {
+async function detectInfraFlags(projectRoot) {
+  const flags = { hasDb: false, hasRedis: false };
+  try {
+    const raw = await readFile(join(projectRoot, "package.json"), "utf8");
+    const pkg = JSON.parse(raw);
+    const allDeps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+    flags.hasDb = Boolean(allDeps.knex || allDeps.mysql2 || allDeps.mysql || allDeps.pg);
+    flags.hasRedis = Boolean(allDeps.ioredis || allDeps["@valkey/client"] || allDeps.redis);
+  } catch {
+    // Ignore missing/malformed package.json
+  }
+  return flags;
+}
+
+async function writeCommonArchitecture(nestDir, infraFlags) {
   const commonDir = join(nestDir, "common");
-  const dirs = ["filters", "guards", "decorators", "interceptors"];
+  const dirs = ["filters", "guards", "decorators", "interceptors", "config"];
+  if (infraFlags.hasDb) dirs.push("database");
+  if (infraFlags.hasRedis) dirs.push("redis");
   for (const d of dirs) {
     await mkdir(join(commonDir, d), { recursive: true });
+  }
+
+  const appConfigPath = join(commonDir, "config", "app.config.ts");
+  if (!(await exists(appConfigPath))) {
+    await writeFile(
+      appConfigPath,
+      `import { registerAs } from "@nestjs/config";
+
+export const appConfig = registerAs("app", () => ({
+  port: Number(process.env.PORT ?? 3000),
+  nodeEnv: process.env.NODE_ENV ?? "development",
+}));
+`,
+      "utf8",
+    );
+  }
+
+  if (infraFlags.hasDb) {
+    const dbModPath = join(commonDir, "database", "database.module.ts");
+    if (!(await exists(dbModPath))) {
+      await writeFile(
+        dbModPath,
+        `import { Global, Inject, Module, type OnModuleDestroy } from "@nestjs/common";
+
+export const KNEX_CONNECTION = "KNEX_CONNECTION";
+
+@Global()
+@Module({
+  providers: [
+    {
+      provide: KNEX_CONNECTION,
+      useFactory: () => {
+        // Wire your Knex / DB pool factory here during legacy model migration
+        return null;
+      },
+    },
+  ],
+  exports: [KNEX_CONNECTION],
+})
+export class DatabaseModule implements OnModuleDestroy {
+  constructor(@Inject(KNEX_CONNECTION) private readonly db: { destroy?: () => Promise<void> } | null) {}
+
+  async onModuleDestroy() {
+    if (this.db && typeof this.db.destroy === "function") {
+      await this.db.destroy();
+    }
+  }
+}
+`,
+        "utf8",
+      );
+    }
+  }
+
+  if (infraFlags.hasRedis) {
+    const redisModPath = join(commonDir, "redis", "redis.module.ts");
+    if (!(await exists(redisModPath))) {
+      await writeFile(
+        redisModPath,
+        `import { Global, Inject, Module, type OnModuleDestroy } from "@nestjs/common";
+
+export const REDIS_CLIENT = "REDIS_CLIENT";
+
+@Global()
+@Module({
+  providers: [
+    {
+      provide: REDIS_CLIENT,
+      useFactory: () => {
+        // Wire your Redis / Valkey client factory here during legacy cache migration
+        return null;
+      },
+    },
+  ],
+  exports: [REDIS_CLIENT],
+})
+export class RedisModule implements OnModuleDestroy {
+  constructor(@Inject(REDIS_CLIENT) private readonly redis: { quit?: () => Promise<void> } | null) {}
+
+  async onModuleDestroy() {
+    if (this.redis && typeof this.redis.quit === "function") {
+      await this.redis.quit();
+    }
+  }
+}
+`,
+        "utf8",
+      );
+    }
   }
 
   const filterPath = join(commonDir, "filters", "all-exceptions.filter.ts");
@@ -505,11 +636,34 @@ const projectRoot = resolve(process.argv[2] ?? process.cwd());
 const nestDir = join(projectRoot, "src", "nest");
 await mkdir(nestDir, { recursive: true });
 
+const ts = await loadTypeScript(projectRoot);
+const sourceFiles = (await walkSourceFiles(projectRoot)).filter(
+  (f) => !f.startsWith(nestDir),
+);
+
 const controllerPath = join(nestDir, "health.controller.ts");
 if (!(await exists(controllerPath))) {
-  await writeFile(
-    controllerPath,
-    `import { Controller, Get } from "@nestjs/common";
+  if (ts && sourceFiles.length > 0) {
+    await writeFile(
+      controllerPath,
+      `import { Controller, Get } from "@nestjs/common";
+import { Public } from "./common/decorators/public.decorator";
+
+@Public()
+@Controller("health")
+export class HealthController {
+  @Get()
+  check() {
+    return { ok: true };
+  }
+}
+`,
+      "utf8",
+    );
+  } else {
+    await writeFile(
+      controllerPath,
+      `import { Controller, Get } from "@nestjs/common";
 
 @Controller("health")
 export class HealthController {
@@ -519,22 +673,20 @@ export class HealthController {
   }
 }
 `,
-    "utf8",
-  );
+      "utf8",
+    );
+  }
 }
 
-const ts = await loadTypeScript(projectRoot);
-const sourceFiles = (await walkSourceFiles(projectRoot)).filter(
-  (f) => !f.startsWith(nestDir),
-);
-
 const generatedModules = [];
+let infraFlags = { hasDb: false, hasRedis: false };
 
 if (ts && sourceFiles.length > 0) {
+  infraFlags = await detectInfraFlags(projectRoot);
   const mainOutPath = await ensureNestTsconfig(projectRoot);
   await ensureNestCliJson(projectRoot);
   await ensureNestScripts(projectRoot, mainOutPath);
-  await writeCommonArchitecture(nestDir);
+  await writeCommonArchitecture(nestDir, infraFlags);
 
   const mountPrefixes = await scanMountPrefixes(ts, sourceFiles);
   const usedSlugs = new Set();
@@ -625,6 +777,7 @@ if (ts && sourceFiles.length > 0) {
       }
 
       const nestRoutePath = r.path.replace(/^\/+/, "");
+      const targetNote = r.targetRef ? ` -> ${r.targetRef}` : "";
       ctrlMethods.push(
         `  @${dec}(${nestRoutePath ? JSON.stringify(nestRoutePath) : ""})\n` +
           `  ${fnName}(${ctrlArgs.join(", ")}) {\n` +
@@ -633,7 +786,7 @@ if (ts && sourceFiles.length > 0) {
       );
       svcMethods.push(
         `  ${fnName}(${svcTypedArgs.join(", ")}) {\n` +
-          `    // TODO: port handler from ${rel} (${r.method.toUpperCase()} ${r.path})\n` +
+          `    // TODO: port handler from ${rel} (${r.method.toUpperCase()} ${r.path}${targetNote})\n` +
           `    return {\n` +
           `      migratedFrom: ${JSON.stringify(rel)},\n` +
           `      route: ${JSON.stringify(r.path)},\n` +
@@ -657,9 +810,12 @@ if (ts && sourceFiles.length > 0) {
     if (!(await exists(ctrlFile))) {
       const ctrlDecArg = controllerPrefix ? JSON.stringify(controllerPrefix) : "";
       const dtoImport = usesBodyDto ? `import { ${dtoClassName} } from "./dto/${slug}.dto";\n` : "";
+      const isPublicDomain = slug === "auth" || slug === "api-docs";
+      const publicImport = isPublicDomain ? `import { Public } from "../../common/decorators/public.decorator";\n` : "";
+      const publicDec = isPublicDomain ? `@Public()\n` : "";
       await writeFile(
         ctrlFile,
-        `import { ${[...decoratorsUsed].sort().join(", ")} } from "@nestjs/common";\n${dtoImport}import { ${pascal}Service } from "./${slug}.service";\n\n@Controller(${ctrlDecArg})\nexport class ${pascal}Controller {\n  constructor(private readonly ${svcProp}: ${pascal}Service) {}\n\n${ctrlMethods.join("\n\n")}\n}\n`,
+        `import { ${[...decoratorsUsed].sort().join(", ")} } from "@nestjs/common";\n${publicImport}${dtoImport}import { ${pascal}Service } from "./${slug}.service";\n\n${publicDec}@Controller(${ctrlDecArg})\nexport class ${pascal}Controller {\n  constructor(private readonly ${svcProp}: ${pascal}Service) {}\n\n${ctrlMethods.join("\n\n")}\n}\n`,
         "utf8",
       );
     }
@@ -699,6 +855,7 @@ import { LoggingInterceptor } from "./common/interceptors/logging.interceptor";
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  app.enableShutdownHooks();
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalInterceptors(new LoggingInterceptor());
@@ -734,6 +891,16 @@ export class AppModule {}
       "utf8",
     );
   } else {
+    const infraImports = [];
+    const infraModules = [];
+    if (infraFlags.hasDb) {
+      infraImports.push(`import { DatabaseModule } from "./common/database/database.module";`);
+      infraModules.push(`    DatabaseModule,`);
+    }
+    if (infraFlags.hasRedis) {
+      infraImports.push(`import { RedisModule } from "./common/redis/redis.module";`);
+      infraModules.push(`    RedisModule,`);
+    }
     const imports = generatedModules
       .map((m) => `import { ${m.pascal}Module } from "./modules/${m.slug}/${m.slug}.module";`)
       .join("\n");
@@ -742,15 +909,26 @@ export class AppModule {}
       modulePath,
       `import { Module } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
+import { APP_GUARD } from "@nestjs/core";
 import { HealthController } from "./health.controller";
+import { appConfig } from "./common/config/app.config";
+import { AuthGuard } from "./common/guards/auth.guard";
+${infraImports.join("\n")}
 ${imports}
 
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true }),
+    ConfigModule.forRoot({ isGlobal: true, load: [appConfig] }),
+${infraModules.join("\n")}
 ${modList}
   ],
   controllers: [HealthController],
+  providers: [
+    {
+      provide: APP_GUARD,
+      useClass: AuthGuard,
+    },
+  ],
 })
 export class AppModule {}
 `,
