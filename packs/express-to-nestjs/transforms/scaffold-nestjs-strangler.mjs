@@ -764,6 +764,44 @@ if (ts && sourceFiles.length > 0) {
   const mountPrefixes = await scanMountPrefixes(ts, sourceFiles);
   const usedSlugs = new Set();
 
+  const legacyRouterMounts = [];
+  const mountedSourceFiles = new Set();
+  for (const file of sourceFiles) {
+    const relPosix = relative(projectRoot, file).replace(/\\/g, "/");
+    if (!/(^|\/)(v\d+\/app|app)\.(ts|js)$/i.test(relPosix)) continue;
+    try {
+      const src = await readFile(file, "utf8");
+      if (/module\.exports\s*=|export\s+default\s+/.test(src) && !/\.listen\s*\(/.test(src)) {
+        legacyRouterMounts.push(`../../${relPosix.replace(/\.(ts|js)$/i, "")}`);
+        mountedSourceFiles.add(file);
+      }
+    } catch {
+      // Ignore unreadable file
+    }
+  }
+
+  function inferRouteDomain(routePath, baseSlug) {
+    const segs = routePath
+      .replace(/^\/+/, "")
+      .split("/")
+      .filter((s) => s && !/^api$/i.test(s) && !/^v\d+$/i.test(s) && !/^public$/i.test(s));
+    const head = (segs[0] ?? "").toLowerCase();
+    if (!head || head.startsWith(":")) return `${baseSlug}-core`;
+    if (/^(table|row|column|view|stack|workspace|user|auth|login|register|sso|oauth|webhook|automation|template|comment|notification|billing|plan|credit|ai|connector|sync|form|interface)/.test(head)) {
+      const m = head.match(/^(table|row|column|view|stack|workspace|user|auth|login|register|sso|oauth|webhook|automation|template|comment|notification|billing|plan|credit|ai|connector|sync|form|interface)/);
+      const root = m ? m[1] : head;
+      const normalized =
+        root === "login" || root === "register" || root === "sso" || root === "oauth"
+          ? "auth"
+          : root.endsWith("s")
+            ? root
+            : `${root}s`;
+      return `${baseSlug}-${normalized}`;
+    }
+    return `${baseSlug}-core`;
+  }
+
+  const domainSlices = [];
   for (const file of sourceFiles) {
     const content = await readFile(file, "utf8");
     const routes = extractExpressRoutes(ts, file, content);
@@ -772,7 +810,30 @@ if (ts && sourceFiles.length > 0) {
     const rel = relative(projectRoot, file);
     const baseName = basename(file).replace(/\.(ts|js)$/i, "");
     const rawSlug = toSlug(baseName === "index" || baseName === "app" ? rel : baseName);
-    let slug = normalizeDomainSlug(rawSlug) || "legacy";
+    const baseSlug = normalizeDomainSlug(rawSlug) || "legacy";
+    const fileKey = file.replace(/\.(ts|js)$/i, "");
+    const inferredMount = mountPrefixes.get(fileKey);
+    const isMountedLegacy = mountedSourceFiles.has(file);
+
+    if (routes.length > 25) {
+      const byDomain = new Map();
+      for (const r of routes) {
+        const dSlug = inferRouteDomain(r.path, baseSlug);
+        const list = byDomain.get(dSlug) ?? [];
+        list.push(r);
+        byDomain.set(dSlug, list);
+      }
+      for (const [dSlug, dRoutes] of byDomain.entries()) {
+        domainSlices.push({ file, rel, baseSlug: dSlug, routes: dRoutes, inferredMount, isMountedLegacy });
+      }
+    } else {
+      domainSlices.push({ file, rel, baseSlug, routes, inferredMount, isMountedLegacy });
+    }
+  }
+
+  for (const slice of domainSlices) {
+    const { rel, routes, inferredMount, isMountedLegacy } = slice;
+    let slug = slice.baseSlug;
     while (usedSlugs.has(slug)) {
       slug = `${slug}-mod`;
     }
@@ -780,8 +841,6 @@ if (ts && sourceFiles.length > 0) {
 
     const pascal = toPascalCase(slug) || "Legacy";
     const svcProp = `${toCamelCase(slug)}Service`;
-    const fileKey = file.replace(/\.(ts|js)$/i, "");
-    const inferredMount = mountPrefixes.get(fileKey);
     const hasAbsoluteVersionPrefix = routes.some((r) => /^\/?api\//i.test(r.path));
     const controllerPrefix =
       inferredMount !== undefined
@@ -811,10 +870,12 @@ if (ts && sourceFiles.length > 0) {
     let usesBodyDto = false;
     let usesHttpException = false;
 
-    for (let i = 0; i < Math.min(routes.length, 40); i++) {
-      const r = routes[i];
+    for (const r of routes) {
       const dec = METHOD_DECORATOR[r.method] ?? "Get";
-      decoratorsUsed.add(dec);
+      const isStubOnMountedLegacy = isMountedLegacy && !r.inlineBody;
+      if (!isStubOnMountedLegacy) {
+        decoratorsUsed.add(dec);
+      }
 
       let fnName = sanitizeMethodName(r.method, r.path, 0);
       let suffix = 1;
@@ -832,19 +893,19 @@ if (ts && sourceFiles.length > 0) {
       const svcTypedArgs = [];
 
       for (const p of pathParams) {
-        decoratorsUsed.add("Param");
+        if (!isStubOnMountedLegacy) decoratorsUsed.add("Param");
         ctrlArgs.push(`@Param(${JSON.stringify(p)}) ${p}: string`);
         svcArgs.push(p);
         svcTypedArgs.push(`${p}: string`);
       }
       if (hasBody) {
         usesBodyDto = true;
-        decoratorsUsed.add("Body");
+        if (!isStubOnMountedLegacy) decoratorsUsed.add("Body");
         ctrlArgs.push(`@Body() body: ${dtoClassName}`);
         svcArgs.push("body");
         svcTypedArgs.push(`body: ${dtoClassName}`);
       } else if (isGet) {
-        decoratorsUsed.add("Query");
+        if (!isStubOnMountedLegacy) decoratorsUsed.add("Query");
         ctrlArgs.push(`@Query() query: Record<string, unknown>`);
         svcArgs.push("query");
         svcTypedArgs.push("query: Record<string, unknown>");
@@ -852,12 +913,20 @@ if (ts && sourceFiles.length > 0) {
 
       const nestRoutePath = r.path.replace(/^\/+/, "");
       const targetNote = r.targetRef ? ` -> ${r.targetRef}` : "";
-      ctrlMethods.push(
-        `  @${dec}(${nestRoutePath ? JSON.stringify(nestRoutePath) : ""})\n` +
-          `  ${fnName}(${ctrlArgs.join(", ")}) {\n` +
-          `    return this.${svcProp}.${fnName}(${svcArgs.join(", ")});\n` +
-          `  }`,
-      );
+      if (isStubOnMountedLegacy) {
+        ctrlMethods.push(
+          `  // Handled by mounted legacy Express router until ported:\n` +
+            `  // @${dec}(${nestRoutePath ? JSON.stringify(nestRoutePath) : ""})\n` +
+            `  // ${fnName}(${ctrlArgs.join(", ")}) { return this.${svcProp}.${fnName}(${svcArgs.join(", ")}); }`,
+        );
+      } else {
+        ctrlMethods.push(
+          `  @${dec}(${nestRoutePath ? JSON.stringify(nestRoutePath) : ""})\n` +
+            `  ${fnName}(${ctrlArgs.join(", ")}) {\n` +
+            `    return this.${svcProp}.${fnName}(${svcArgs.join(", ")});\n` +
+            `  }`,
+        );
+      }
       if (r.inlineBody?.kind === "throw") {
         usesHttpException = true;
         svcMethods.push(
@@ -899,7 +968,8 @@ if (ts && sourceFiles.length > 0) {
     const ctrlFile = join(modDir, `${slug}.controller.ts`);
     if (!(await exists(ctrlFile))) {
       const ctrlDecArg = controllerPrefix ? JSON.stringify(controllerPrefix) : "";
-      const dtoImport = usesBodyDto ? `import { ${dtoClassName} } from "./dto/${slug}.dto";\n` : "";
+      const hasActiveBody = ctrlMethods.some((m) => !m.trimStart().startsWith("//") && m.includes("@Body()"));
+      const dtoImport = hasActiveBody ? `import { ${dtoClassName} } from "./dto/${slug}.dto";\n` : "";
       const isPublicDomain = slug === "auth" || slug === "api-docs";
       const publicImport = isPublicDomain ? `import { Public } from "../../common/decorators/public.decorator";\n` : "";
       const publicDec = isPublicDomain ? `@Public()\n` : "";
@@ -929,20 +999,6 @@ if (ts && sourceFiles.length > 0) {
     }
 
     generatedModules.push({ slug, pascal });
-  }
-
-  const legacyRouterMounts = [];
-  for (const file of sourceFiles) {
-    const relPosix = relative(projectRoot, file).replace(/\\/g, "/");
-    if (!/(^|\/)(v\d+\/app|app)\.(ts|js)$/i.test(relPosix)) continue;
-    try {
-      const src = await readFile(file, "utf8");
-      if (/module\.exports\s*=|export\s+default\s+/.test(src) && !/\.listen\s*\(/.test(src)) {
-        legacyRouterMounts.push(`../../${relPosix.replace(/\.(ts|js)$/i, "")}`);
-      }
-    } catch {
-      // Ignore unreadable file
-    }
   }
 
   const mountLines =

@@ -335,7 +335,12 @@ function evaluatePackBlockers(
     const dep = installed.get(comp.name);
     if (!dep || (dep.kind === "transitive" && pack.manifest.kind === "migration")) {
       if (pack.manifest.kind === "migration" && comp.to) {
-        dependencyChanges.push({ name: comp.name, to: comp.to, action: "add" });
+        dependencyChanges.push({
+          name: comp.name,
+          to: comp.to,
+          action: "add",
+          ...(comp.section !== undefined ? { section: comp.section } : {}),
+        });
       }
       continue;
     }
@@ -851,6 +856,7 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
     options.scanResult ??
     (await runScan({
       projectRoot: root,
+      allowMissingLockfile: Boolean(options.targets && options.targets.length > 0),
       ...options.scanOptions,
       now,
     }));
@@ -1275,25 +1281,28 @@ export function renderPlanTerminal(plan: UpgradePlan): string {
   if (plan.tsReadiness) {
     const ts = plan.tsReadiness;
     const fc = ts.fileCounts;
+    const isBackendOnlyPlan = plan.targets.some((t) =>
+      /^(express-|nestjs-)/i.test(t),
+    );
     lines.push("");
     lines.push("TypeScript Readiness Inventory:");
     lines.push(
       `  * Source files: ${String(fc.js)} .js, ${String(fc.jsx)} .jsx, ${String(fc.ts)} .ts, ${String(fc.tsx)} .tsx, ${String(fc.cjs)} .cjs, ${String(fc.mjs)} .mjs`,
     );
-    if (ts.cjsFiles.length > 0) {
+    if (!isBackendOnlyPlan && ts.cjsFiles.length > 0) {
       lines.push(`  * CommonJS modules to convert to ESM: ${String(ts.cjsFiles.length)}`);
     }
-    if (ts.propTypesFiles.length > 0) {
+    if (!isBackendOnlyPlan && ts.propTypesFiles.length > 0) {
       lines.push(
         `  * PropTypes/defaultProps -> interface targets: ${String(ts.propTypesFiles.length)}`,
       );
     }
-    if (ts.classComponentFiles.length > 0) {
+    if (!isBackendOnlyPlan && ts.classComponentFiles.length > 0) {
       lines.push(
         `  * Class components needing Props/State interfaces: ${String(ts.classComponentFiles.length)}`,
       );
     }
-    if (ts.untypedHookHotspots.length > 0) {
+    if (!isBackendOnlyPlan && ts.untypedHookHotspots.length > 0) {
       lines.push(
         `  * Untyped hook/event hotspots: ${String(ts.untypedHookHotspots.length)} file(s)`,
       );
@@ -1301,7 +1310,7 @@ export function renderPlanTerminal(plan: UpgradePlan): string {
     if (ts.missingTypesPackages.length > 0) {
       lines.push(`  * Missing @types/* packages: ${ts.missingTypesPackages.join(", ")}`);
     }
-    if (ts.windowGlobals.length > 0) {
+    if (!isBackendOnlyPlan && ts.windowGlobals.length > 0) {
       lines.push(`  * Window/SDK globals needing global.d.ts: ${ts.windowGlobals.join(", ")}`);
     }
   }
