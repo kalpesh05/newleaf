@@ -144,6 +144,63 @@ function extractPathParams(routePath) {
   return params;
 }
 
+function extractSimpleReturnExpr(ts, handlerNode, sf) {
+  if (!handlerNode || (!ts.isArrowFunction(handlerNode) && !ts.isFunctionExpression(handlerNode))) {
+    return null;
+  }
+  const params = handlerNode.parameters ?? [];
+  if (params.length < 2 || params.length > 3) return null;
+  const reqName = params[0]?.name && ts.isIdentifier(params[0].name) ? params[0].name.text : "req";
+  const resName = params[1]?.name && ts.isIdentifier(params[1].name) ? params[1].name.text : "res";
+
+  let exprNode = null;
+  if (ts.isArrowFunction(handlerNode) && !ts.isBlock(handlerNode.body)) {
+    exprNode = handlerNode.body;
+  } else if (ts.isBlock(handlerNode.body) && handlerNode.body.statements.length === 1) {
+    const stmt = handlerNode.body.statements[0];
+    if (ts.isReturnStatement(stmt) && stmt.expression) {
+      exprNode = stmt.expression;
+    } else if (ts.isExpressionStatement(stmt)) {
+      exprNode = stmt.expression;
+    }
+  }
+  if (!exprNode || !ts.isCallExpression(exprNode) || !ts.isPropertyAccessExpression(exprNode.expression)) {
+    return null;
+  }
+  const methodName = exprNode.expression.name.text;
+  if (methodName !== "json" && methodName !== "send") return null;
+
+  let statusCode = null;
+  const recv = exprNode.expression.expression;
+  if (ts.isIdentifier(recv) && recv.text === resName) {
+    statusCode = 200;
+  } else if (
+    ts.isCallExpression(recv) &&
+    ts.isPropertyAccessExpression(recv.expression) &&
+    recv.expression.name.text === "status" &&
+    ts.isIdentifier(recv.expression.expression) &&
+    recv.expression.expression.text === resName &&
+    recv.arguments.length === 1 &&
+    ts.isNumericLiteral(recv.arguments[0])
+  ) {
+    statusCode = Number(recv.arguments[0].text);
+  }
+  if (statusCode === null || exprNode.arguments.length !== 1) return null;
+
+  const payloadText = exprNode.arguments[0]
+    .getText(sf)
+    .replace(new RegExp(`\\b${reqName}\\.params\\.`, "g"), "")
+    .replace(new RegExp(`\\b${reqName}\\.body\\b`, "g"), "body")
+    .replace(new RegExp(`\\b${reqName}\\.query\\b`, "g"), "query");
+
+  // Only inline self-contained literals/expressions (avoid referencing outer file vars)
+  if (!/^[{\["'`\d\w\s:.,?!()]+$/.test(payloadText)) return null;
+  if (statusCode >= 400) {
+    return { kind: "throw", code: statusCode, expr: payloadText };
+  }
+  return { kind: "return", expr: payloadText };
+}
+
 function extractExpressRoutes(ts, filePath, source) {
   const kind = filePath.endsWith(".ts") ? ts.ScriptKind.TS : ts.ScriptKind.JS;
   const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.ES2022, true, kind);
@@ -160,9 +217,13 @@ function extractExpressRoutes(ts, filePath, source) {
       if (ts.isStringLiteral(firstArg) || ts.isNoSubstitutionTemplateLiteral(firstArg)) {
         const receiver = node.expression.expression.getText(sf);
         if (/(app|router|route)/i.test(receiver)) {
+          const lastArg = node.arguments[node.arguments.length - 1];
+          const inlineBody =
+            node.arguments.length === 2 ? extractSimpleReturnExpr(ts, lastArg, sf) : null;
           routes.push({
             method: node.expression.name.text.toLowerCase(),
             path: firstArg.text,
+            ...(inlineBody ? { inlineBody } : {}),
           });
         }
       }
@@ -748,6 +809,7 @@ if (ts && sourceFiles.length > 0) {
     const ctrlMethods = [];
     const svcMethods = [];
     let usesBodyDto = false;
+    let usesHttpException = false;
 
     for (let i = 0; i < Math.min(routes.length, 40); i++) {
       const r = routes[i];
@@ -796,24 +858,40 @@ if (ts && sourceFiles.length > 0) {
           `    return this.${svcProp}.${fnName}(${svcArgs.join(", ")});\n` +
           `  }`,
       );
-      svcMethods.push(
-        `  ${fnName}(${svcTypedArgs.join(", ")}) {\n` +
-          `    // TODO: port handler from ${rel} (${r.method.toUpperCase()} ${r.path}${targetNote})\n` +
-          `    return {\n` +
-          `      migratedFrom: ${JSON.stringify(rel)},\n` +
-          `      route: ${JSON.stringify(r.path)},\n` +
-          `      ${svcArgs.length > 0 ? `input: { ${svcArgs.join(", ")} },` : ""}\n` +
-          `    };\n` +
-          `  }`,
-      );
+      if (r.inlineBody?.kind === "throw") {
+        usesHttpException = true;
+        svcMethods.push(
+          `  ${fnName}(${svcTypedArgs.join(", ")}) {\n` +
+            `    throw new HttpException(${r.inlineBody.expr}, ${String(r.inlineBody.code)});\n` +
+            `  }`,
+        );
+      } else if (r.inlineBody?.kind === "return") {
+        svcMethods.push(
+          `  ${fnName}(${svcTypedArgs.join(", ")}) {\n` +
+            `    return ${r.inlineBody.expr};\n` +
+            `  }`,
+        );
+      } else {
+        svcMethods.push(
+          `  ${fnName}(${svcTypedArgs.join(", ")}) {\n` +
+            `    // TODO: port handler from ${rel} (${r.method.toUpperCase()} ${r.path}${targetNote})\n` +
+            `    return {\n` +
+            `      migratedFrom: ${JSON.stringify(rel)},\n` +
+            `      route: ${JSON.stringify(r.path)},\n` +
+            `      ${svcArgs.length > 0 ? `input: { ${svcArgs.join(", ")} },` : ""}\n` +
+            `    };\n` +
+            `  }`,
+        );
+      }
     }
 
     const svcFile = join(modDir, `${slug}.service.ts`);
     if (!(await exists(svcFile))) {
       const dtoImport = usesBodyDto ? `import { type ${dtoClassName} } from "./dto/${slug}.dto";\n` : "";
+      const nestCommonImports = usesHttpException ? "HttpException, Injectable" : "Injectable";
       await writeFile(
         svcFile,
-        `import { Injectable } from "@nestjs/common";\nimport { ConfigService } from "@nestjs/config";\n${dtoImport}\n@Injectable()\nexport class ${pascal}Service {\n  constructor(private readonly configService: ConfigService) {}\n\n${svcMethods.join("\n\n")}\n}\n`,
+        `import { ${nestCommonImports} } from "@nestjs/common";\nimport { ConfigService } from "@nestjs/config";\n${dtoImport}\n@Injectable()\nexport class ${pascal}Service {\n  constructor(private readonly configService: ConfigService) {}\n\n${svcMethods.join("\n\n")}\n}\n`,
         "utf8",
       );
     }
@@ -853,6 +931,38 @@ if (ts && sourceFiles.length > 0) {
     generatedModules.push({ slug, pascal });
   }
 
+  const legacyRouterMounts = [];
+  for (const file of sourceFiles) {
+    const relPosix = relative(projectRoot, file).replace(/\\/g, "/");
+    if (!/(^|\/)(v\d+\/app|app)\.(ts|js)$/i.test(relPosix)) continue;
+    try {
+      const src = await readFile(file, "utf8");
+      if (/module\.exports\s*=|export\s+default\s+/.test(src) && !/\.listen\s*\(/.test(src)) {
+        legacyRouterMounts.push(`../../${relPosix.replace(/\.(ts|js)$/i, "")}`);
+      }
+    } catch {
+      // Ignore unreadable file
+    }
+  }
+
+  const mountLines =
+    legacyRouterMounts.length > 0
+      ? [
+          `  if (process.env.MOUNT_LEGACY_EXPRESS !== "false") {`,
+          ...legacyRouterMounts.map(
+            (m) =>
+              `    try {\n` +
+              `      // eslint-disable-next-line @typescript-eslint/no-require-imports\n` +
+              `      const legacyRouter = require(${JSON.stringify(m)});\n` +
+              `      app.use(legacyRouter?.default ?? legacyRouter);\n` +
+              `    } catch (err) {\n` +
+              `      console.warn("Legacy Express router ${m} skipped:", err instanceof Error ? err.message : err);\n` +
+              `    }`,
+          ),
+          `  }`,
+        ].join("\n")
+      : `  // Mount legacy Express routers during strangler transition:\n  // app.use(require("../../v1/app"));`;
+
   const mainPath = join(nestDir, "main.ts");
   if (!(await exists(mainPath))) {
     await writeFile(
@@ -871,8 +981,7 @@ async function bootstrap() {
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalInterceptors(new LoggingInterceptor());
-  // Mount legacy Express routers during strangler transition:
-  // app.use(require("../../v1/app"));
+${mountLines}
   const port = Number(process.env.PORT ?? 3000);
   await app.listen(port);
 }
