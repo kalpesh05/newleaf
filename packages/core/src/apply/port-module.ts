@@ -429,3 +429,117 @@ export async function portNestModule(options: PortModuleOptions): Promise<PortMo
     dryRun: false,
   };
 }
+
+export interface PortAllModulesOptions {
+  projectRoot: string;
+  llm?: LlmProvider;
+  dryRun?: boolean;
+  skipVerify?: boolean;
+  stopOnError?: boolean;
+  maxRepairAttempts?: number;
+  replayBaseUrl?: string;
+  exchangesFile?: string;
+  fetchFn?: typeof fetch;
+  logger?: Logger;
+  onProgress?: (event: {
+    index: number;
+    total: number;
+    moduleSlug: string;
+    phase: "start" | "done" | "error";
+    verified?: boolean;
+    error?: string;
+  }) => void;
+}
+
+export interface PortAllModulesResult {
+  total: number;
+  succeeded: number;
+  failed: number;
+  results: PortModuleResult[];
+  errors: Array<{ moduleSlug: string; message: string }>;
+}
+
+export async function portAllNestModules(
+  options: PortAllModulesOptions,
+): Promise<PortAllModulesResult> {
+  const root = resolve(options.projectRoot);
+  const modules = await listNestModules(root);
+  if (modules.length === 0) {
+    throw new NewLeafError({
+      code: "E_CONFIG_INVALID",
+      message: `No NestJS modules found under ${join(root, "src", "nest", "modules")}.`,
+      likelyCause: "NestJS strangler scaffolding has not been applied yet.",
+      nextStep: "Run `newleaf apply --target express-to-nestjs` first.",
+    });
+  }
+
+  const config = await loadConfig(root);
+  const llm = options.llm ?? createLlmProvider(config);
+  const results: PortModuleResult[] = [];
+  const errors: Array<{ moduleSlug: string; message: string }> = [];
+
+  for (let i = 0; i < modules.length; i += 1) {
+    const moduleSlug = modules[i];
+    if (!moduleSlug) continue;
+
+    options.onProgress?.({
+      index: i + 1,
+      total: modules.length,
+      moduleSlug,
+      phase: "start",
+    });
+
+    try {
+      const res = await portNestModule({
+        projectRoot: root,
+        moduleSlug,
+        llm,
+        ...(options.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
+        ...(options.skipVerify !== undefined ? { skipVerify: options.skipVerify } : {}),
+        ...(options.maxRepairAttempts !== undefined
+          ? { maxRepairAttempts: options.maxRepairAttempts }
+          : {}),
+        ...(options.replayBaseUrl !== undefined ? { replayBaseUrl: options.replayBaseUrl } : {}),
+        ...(options.exchangesFile !== undefined ? { exchangesFile: options.exchangesFile } : {}),
+        ...(options.fetchFn !== undefined ? { fetchFn: options.fetchFn } : {}),
+        ...(options.logger !== undefined ? { logger: options.logger } : {}),
+      });
+      results.push(res);
+      options.onProgress?.({
+        index: i + 1,
+        total: modules.length,
+        moduleSlug,
+        phase: "done",
+        verified: res.dryRun || res.verified,
+      });
+      if (!res.dryRun && !res.verified && options.stopOnError) {
+        errors.push({ moduleSlug, message: "Verification failed after repair attempts." });
+        break;
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      errors.push({ moduleSlug, message });
+      options.onProgress?.({
+        index: i + 1,
+        total: modules.length,
+        moduleSlug,
+        phase: "error",
+        error: message,
+      });
+      if (options.stopOnError) {
+        break;
+      }
+    }
+  }
+
+  const succeeded = results.filter((r) => r.dryRun || r.verified).length;
+  const failed = modules.length - succeeded;
+
+  return {
+    total: modules.length,
+    succeeded,
+    failed,
+    results,
+    errors,
+  };
+}

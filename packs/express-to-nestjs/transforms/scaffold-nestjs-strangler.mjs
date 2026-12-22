@@ -804,7 +804,7 @@ if (ts && sourceFiles.length > 0) {
   const mountedSourceFiles = new Set();
   for (const file of sourceFiles) {
     const relPosix = relative(projectRoot, file).replace(/\\/g, "/");
-    if (!/(^|\/)(v\d+\/app|app)\.(ts|js)$/i.test(relPosix)) continue;
+    if (!/(^|\/)(v\d+\/app|app|routes\/index|src\/app)\.(ts|js)$/i.test(relPosix)) continue;
     try {
       const src = await readFile(file, "utf8");
       if (/module\.exports\s*=|export\s+default\s+/.test(src) && !/\.listen\s*\(/.test(src)) {
@@ -821,20 +821,17 @@ if (ts && sourceFiles.length > 0) {
       .replace(/^\/+/, "")
       .split("/")
       .filter((s) => s && !/^api$/i.test(s) && !/^v\d+$/i.test(s) && !/^public$/i.test(s));
-    const head = (segs[0] ?? "").toLowerCase();
-    if (!head || head.startsWith(":")) return `${baseSlug}-core`;
-    if (/^(table|row|column|view|stack|workspace|user|auth|login|register|sso|oauth|webhook|automation|template|comment|notification|billing|plan|credit|ai|connector|sync|form|interface)/.test(head)) {
-      const m = head.match(/^(table|row|column|view|stack|workspace|user|auth|login|register|sso|oauth|webhook|automation|template|comment|notification|billing|plan|credit|ai|connector|sync|form|interface)/);
-      const root = m ? m[1] : head;
-      const normalized =
-        root === "login" || root === "register" || root === "sso" || root === "oauth"
-          ? "auth"
-          : root.endsWith("s")
-            ? root
-            : `${root}s`;
-      return `${baseSlug}-${normalized}`;
+    const rawHead = (segs[0] ?? "")
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    if (!rawHead || segs[0]?.startsWith(":")) return `${baseSlug}-core`;
+    if (/^(login|logout|register|signin|signup|sso|oauth|auth)$/.test(rawHead)) {
+      return `${baseSlug}-auth`;
     }
-    return `${baseSlug}-core`;
+    const normalized =
+      rawHead.endsWith("s") || rawHead.length <= 3 ? rawHead : `${rawHead}s`;
+    return `${baseSlug}-${normalized}`;
   }
 
   const domainSlices = [];

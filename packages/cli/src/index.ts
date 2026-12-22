@@ -16,6 +16,7 @@ import {
   loadApplyState,
   loadConfig,
   loadPacksFromDirs,
+  portAllNestModules,
   portNestModule,
   prepareOutDirWorkspace,
   renderAnalyzeMarkdown,
@@ -744,8 +745,10 @@ export function createProgram(): Command {
 
   program
     .command("port")
-    .description("AI-assisted porting of a scaffolded NestJS module from legacy Express handlers")
+    .description("AI-assisted porting of scaffolded NestJS modules from legacy Express handlers")
     .option("--module <slug>", "NestJS module slug under src/nest/modules/ (e.g. v1-app-tables)")
+    .option("--all", "Port all NestJS modules under src/nest/modules/ sequentially", false)
+    .option("--stop-on-error", "With --all, stop on the first module failure", false)
     .option("--list", "List available NestJS module slugs", false)
     .option("--dir <path>", "Target project directory", ".")
     .option("--dry-run", "Preview ported files without writing to disk", false)
@@ -756,6 +759,8 @@ export function createProgram(): Command {
       async (
         opts: {
           module?: string;
+          all: boolean;
+          stopOnError: boolean;
           list: boolean;
           dir: string;
           dryRun: boolean;
@@ -770,7 +775,7 @@ export function createProgram(): Command {
         const projectRoot = resolve(opts.dir);
 
         try {
-          if (opts.list || !opts.module) {
+          if (opts.list || (!opts.module && !opts.all)) {
             const modules = await listNestModules(projectRoot);
             if (globals.json) {
               process.stdout.write(`${JSON.stringify({ modules }, null, 2)}\n`);
@@ -782,15 +787,59 @@ export function createProgram(): Command {
                 process.stdout.write(`  - ${m}\n`);
               }
             }
-            if (!opts.list && !opts.module) {
+            if (!opts.list && !opts.module && !opts.all) {
               process.exitCode = 2;
             }
             return;
           }
 
+          if (opts.all) {
+            const batch = await portAllNestModules({
+              projectRoot,
+              dryRun: opts.dryRun,
+              skipVerify: opts.skipVerify,
+              stopOnError: opts.stopOnError,
+              ...(opts.replayUrl !== undefined ? { replayBaseUrl: opts.replayUrl } : {}),
+              ...(opts.exchanges !== undefined ? { exchangesFile: opts.exchanges } : {}),
+              logger,
+              ...(globals.json
+                ? {}
+                : {
+                    onProgress: (ev) => {
+                      if (ev.phase === "start") {
+                        process.stderr.write(
+                          `[newleaf] [${String(ev.index)}/${String(ev.total)}] Porting ${ev.moduleSlug}...\n`,
+                        );
+                      } else if (ev.phase === "done") {
+                        process.stderr.write(
+                          `[newleaf] [${String(ev.index)}/${String(ev.total)}] ${ev.moduleSlug}: ${ev.verified ? "ok" : "failed"}\n`,
+                        );
+                      } else {
+                        process.stderr.write(
+                          `[newleaf] [${String(ev.index)}/${String(ev.total)}] ${ev.moduleSlug}: error (${ev.error ?? "unknown"})\n`,
+                        );
+                      }
+                    },
+                  }),
+            });
+
+            if (globals.json) {
+              process.stdout.write(`${JSON.stringify(batch, null, 2)}\n`);
+            } else {
+              process.stdout.write(
+                `[newleaf] Ported ${String(batch.succeeded)}/${String(batch.total)} module(s) (${String(batch.failed)} failed).\n`,
+              );
+              for (const err of batch.errors) {
+                process.stderr.write(`[newleaf] Failed ${err.moduleSlug}: ${err.message}\n`);
+              }
+            }
+            process.exitCode = batch.failed > 0 ? 1 : 0;
+            return;
+          }
+
           const result = await portNestModule({
             projectRoot,
-            moduleSlug: opts.module,
+            moduleSlug: opts.module ?? "",
             dryRun: opts.dryRun,
             skipVerify: opts.skipVerify,
             ...(opts.replayUrl !== undefined ? { replayBaseUrl: opts.replayUrl } : {}),

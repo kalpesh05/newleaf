@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { FakeLlmProvider, listNestModules, portNestModule } from "../src/index.js";
+import { FakeLlmProvider, listNestModules, portAllNestModules, portNestModule } from "../src/index.js";
 
 async function createSampleNestWorkspace(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "newleaf-port-module-"));
@@ -148,6 +148,58 @@ describe("portNestModule", () => {
           llm: new FakeLlmProvider(["not valid json"]),
         }),
       ).rejects.toThrow(/not valid JSON/i);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ports all modules sequentially with progress events via portAllNestModules", async () => {
+    const dir = await createSampleNestWorkspace();
+    try {
+      await mkdir(join(dir, "src", "nest", "modules", "orders", "dto"), { recursive: true });
+      await writeFile(
+        join(dir, "src", "nest", "modules", "orders", "orders.service.ts"),
+        `import { Injectable } from "@nestjs/common";\n@Injectable()\nexport class OrdersService { getOrders() { return []; } }\n`,
+        "utf8",
+      );
+      await writeFile(
+        join(dir, "src", "nest", "modules", "orders", "orders.controller.ts"),
+        `import { Controller } from "@nestjs/common";\n@Controller("orders")\nexport class OrdersController {}\n`,
+        "utf8",
+      );
+      await writeFile(
+        join(dir, "src", "nest", "modules", "orders", "dto", "orders.dto.ts"),
+        `export class OrdersPayloadDto {}\n`,
+        "utf8",
+      );
+      await writeFile(
+        join(dir, "src", "nest", "modules", "orders", "orders.module.ts"),
+        `import { Module } from "@nestjs/common";\n@Module({})\nexport class OrdersModule {}\n`,
+        "utf8",
+      );
+
+      const events: string[] = [];
+      const batch = await portAllNestModules({
+        projectRoot: dir,
+        skipVerify: true,
+        llm: new FakeLlmProvider([
+          JSON.stringify({ summary: "Ported orders" }),
+          JSON.stringify({ summary: "Ported tables" }),
+        ]),
+        onProgress: (ev) => {
+          events.push(`${String(ev.index)}/${String(ev.total)}:${ev.moduleSlug}:${ev.phase}`);
+        },
+      });
+
+      expect(batch.total).toBe(2);
+      expect(batch.succeeded).toBe(2);
+      expect(batch.failed).toBe(0);
+      expect(events).toEqual([
+        "1/2:orders:start",
+        "1/2:orders:done",
+        "2/2:tables:start",
+        "2/2:tables:done",
+      ]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
