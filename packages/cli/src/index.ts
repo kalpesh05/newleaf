@@ -12,9 +12,11 @@ import {
   createLogger,
   detectProject,
   getStatus,
+  listNestModules,
   loadApplyState,
   loadConfig,
   loadPacksFromDirs,
+  portNestModule,
   prepareOutDirWorkspace,
   renderAnalyzeMarkdown,
   renderAnalyzeTerminal,
@@ -739,6 +741,94 @@ export function createProgram(): Command {
         throw error;
       }
     });
+
+  program
+    .command("port")
+    .description("AI-assisted porting of a scaffolded NestJS module from legacy Express handlers")
+    .option("--module <slug>", "NestJS module slug under src/nest/modules/ (e.g. v1-app-tables)")
+    .option("--list", "List available NestJS module slugs", false)
+    .option("--dir <path>", "Target project directory", ".")
+    .option("--dry-run", "Preview ported files without writing to disk", false)
+    .option("--skip-verify", "Skip running nest:build and nest:test", false)
+    .option("--replay-url <url>", "Optional base URL to replay recorded HTTP exchanges against")
+    .option("--exchanges <path>", "Optional JSON file of recorded HTTP exchanges")
+    .action(
+      async (
+        opts: {
+          module?: string;
+          list: boolean;
+          dir: string;
+          dryRun: boolean;
+          skipVerify: boolean;
+          replayUrl?: string;
+          exchanges?: string;
+        },
+        cmd: Command,
+      ) => {
+        const globals = cmd.optsWithGlobals<{ json?: boolean; verbose?: boolean }>();
+        const logger = createLogger({ level: globals.verbose ? "debug" : "silent" });
+        const projectRoot = resolve(opts.dir);
+
+        try {
+          if (opts.list || !opts.module) {
+            const modules = await listNestModules(projectRoot);
+            if (globals.json) {
+              process.stdout.write(`${JSON.stringify({ modules }, null, 2)}\n`);
+            } else if (modules.length === 0) {
+              process.stdout.write("No NestJS modules found under src/nest/modules/.\n");
+            } else {
+              process.stdout.write(`Available NestJS modules (${String(modules.length)}):\n`);
+              for (const m of modules) {
+                process.stdout.write(`  - ${m}\n`);
+              }
+            }
+            if (!opts.list && !opts.module) {
+              process.exitCode = 2;
+            }
+            return;
+          }
+
+          const result = await portNestModule({
+            projectRoot,
+            moduleSlug: opts.module,
+            dryRun: opts.dryRun,
+            skipVerify: opts.skipVerify,
+            ...(opts.replayUrl !== undefined ? { replayBaseUrl: opts.replayUrl } : {}),
+            ...(opts.exchanges !== undefined ? { exchangesFile: opts.exchanges } : {}),
+            logger,
+          });
+
+          if (globals.json) {
+            process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+          } else {
+            process.stdout.write(`[newleaf] Ported module "${result.moduleSlug}": ${result.summary}\n`);
+            if (result.referencedLegacyFiles.length > 0) {
+              process.stdout.write(
+                `[newleaf] Legacy context: ${result.referencedLegacyFiles.join(", ")}\n`,
+              );
+            }
+            if (result.dryRun) {
+              process.stdout.write("[newleaf] Dry run: no files written.\n");
+            } else {
+              process.stdout.write(
+                `[newleaf] Updated ${String(result.updatedFiles.length)} file(s): ${result.updatedFiles.join(", ")}\n`,
+              );
+              process.stdout.write(
+                `[newleaf] Verified: ${result.verified ? "pass" : "fail"} (attempts=${String(result.attempts)})\n`,
+              );
+            }
+          }
+          process.exitCode = result.dryRun || result.verified ? 0 : 1;
+        } catch (error) {
+          if (error instanceof NewLeafError) {
+            process.stderr.write(`${error.format()}\n`);
+            process.exitCode = 2;
+            return;
+          }
+          throw error;
+        }
+      },
+    );
 
   return program;
 }

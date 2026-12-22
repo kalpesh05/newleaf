@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { NewLeafConfig } from "../config.js";
 import { NewLeafError } from "../errors.js";
 
 export interface LlmMessage {
@@ -181,4 +182,45 @@ export class FakeLlmProvider implements LlmProvider {
       usage: { inputTokens: 100, outputTokens: 50 },
     });
   }
+}
+
+export function createLlmProvider(config: NewLeafConfig): LlmProvider {
+  if (config.llm) {
+    if (config.llm.provider === "anthropic") {
+      return new AnthropicProvider({
+        model: config.llm.model,
+        apiKeyEnv: config.llm.apiKeyEnv,
+      });
+    }
+    return new OpenAICompatibleProvider({
+      name: config.llm.provider,
+      model: config.llm.model,
+      apiKeyEnv: config.llm.apiKeyEnv,
+      ...(config.llm.baseUrl !== undefined ? { baseUrl: config.llm.baseUrl } : {}),
+    });
+  }
+
+  if (process.env.ANTHROPIC_API_KEY) {
+    return new AnthropicProvider({
+      model: "claude-sonnet-4-20250514",
+      apiKeyEnv: "ANTHROPIC_API_KEY",
+    });
+  }
+
+  if (process.env.OPENAI_API_KEY) {
+    return new OpenAICompatibleProvider({
+      name: "openai",
+      model: "gpt-4o",
+      apiKeyEnv: "OPENAI_API_KEY",
+    });
+  }
+
+  throw new NewLeafError({
+    code: "E_CONFIG_INVALID",
+    message: "No LLM provider configured for module porting.",
+    likelyCause:
+      "Neither newleaf.config.json (llm section) nor ANTHROPIC_API_KEY / OPENAI_API_KEY is set.",
+    nextStep:
+      "Set ANTHROPIC_API_KEY or OPENAI_API_KEY, or add an llm section in newleaf.config.json.",
+  });
 }
