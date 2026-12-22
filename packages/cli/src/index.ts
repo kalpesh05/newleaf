@@ -431,6 +431,11 @@ export function createProgram(): Command {
               const { mdPath } = await writeVerifyReceipt(projectRoot, receipt);
               if (!globals.json) {
                 process.stderr.write(`[newleaf] Verification receipt: ${mdPath}\n`);
+                if (parsedPlan?.steps.some((s) => s.packId === "express-to-nestjs")) {
+                  process.stderr.write(
+                    "[newleaf] Next: export ANTHROPIC_API_KEY or OPENAI_API_KEY and run `newleaf port --all` to AI-port scaffolded modules into native NestJS services & DTOs.\n",
+                  );
+                }
               }
             }
             if (globals.json) {
@@ -745,7 +750,9 @@ export function createProgram(): Command {
 
   program
     .command("port")
-    .description("AI-assisted porting of scaffolded NestJS modules from legacy Express handlers")
+    .description(
+      "AI-assisted porting of scaffolded NestJS modules from legacy Express handlers (requires ANTHROPIC_API_KEY, OPENAI_API_KEY, or newleaf.config.json llm config)",
+    )
     .option("--module <slug>", "NestJS module slug under src/nest/modules/ (e.g. v1-app-tables)")
     .option("--all", "Port all NestJS modules under src/nest/modules/ sequentially", false)
     .option("--stop-on-error", "With --all, stop on the first module failure", false)
