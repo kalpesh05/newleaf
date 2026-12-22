@@ -37,6 +37,21 @@ describe("M6 migration packs and HTTP replay verifier", () => {
       "express-js-to-ts",
     ]);
 
+    const chainedTsNestPlan = await runPlan({
+      projectRoot: join(FIXTURES_DIR, "express-old-node"),
+      targets: ["express-to-nestjs"],
+      ts: true,
+      packDirs: [PACKS_DIR],
+      scanOptions: OFFLINE_MOCKS,
+      writePlan: false,
+    });
+
+    expect(chainedTsNestPlan.steps.map((s) => s.packId)).toEqual([
+      "express-js-to-ts",
+      "express-to-nestjs",
+    ]);
+    expect(chainedTsNestPlan.steps[1]?.dependsOn).toEqual([chainedTsNestPlan.steps[0]?.id]);
+
     const reactPlan = await runPlan({
       projectRoot: join(FIXTURES_DIR, "react-17-app"),
       targets: ["react-csr-to-ssr", "react-to-nextjs"],

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -593,6 +594,110 @@ describe("apply, repair, resume, and rollback", () => {
       expect(updated).toContain("autoClose: 5000");
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("places express-to-nestjs dev tooling companions in devDependencies", async () => {
+    const dir = await initTempGitRepoFromFixture("express-old-node");
+    try {
+      await runPlan({
+        projectRoot: dir,
+        targets: ["express-to-nestjs"],
+        packDirs: [PACKS_DIR],
+        scanOptions: OFFLINE_MOCKS,
+      });
+
+      const results = await runApplyAll({ projectRoot: dir, skipInstall: true });
+      expect(results.every((r) => r.status === "success")).toBe(true);
+
+      const pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as {
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      };
+      expect(pkg.devDependencies?.typescript).toBeDefined();
+      expect(pkg.devDependencies?.tsx).toBeDefined();
+      expect(pkg.devDependencies?.["@types/node"]).toBeDefined();
+      expect(pkg.devDependencies?.["@types/jest"]).toBeDefined();
+      expect(pkg.devDependencies?.["@nestjs/testing"]).toBeDefined();
+      expect(pkg.dependencies?.typescript).toBeUndefined();
+      expect(pkg.dependencies?.tsx).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("chains express-js-to-ts before express-to-nestjs when ts: true is set", async () => {
+    const dir = await initTempGitRepoFromFixture("express-old-node");
+    try {
+      await runPlan({
+        projectRoot: dir,
+        targets: ["express-to-nestjs"],
+        ts: true,
+        packDirs: [PACKS_DIR],
+        scanOptions: OFFLINE_MOCKS,
+      });
+
+      const results = await runApplyAll({ projectRoot: dir, skipInstall: true, ts: true });
+      expect(results.length).toBe(2);
+      expect(results.every((r) => r.status === "success")).toBe(true);
+
+      expect(existsSync(join(dir, "index.ts"))).toBe(true);
+      expect(existsSync(join(dir, "index.js"))).toBe(false);
+      expect(existsSync(join(dir, "src", "nest", "main.ts"))).toBe(true);
+      expect(existsSync(join(dir, "src", "nest", "app.module.ts"))).toBe(true);
+
+      const tsconfig = JSON.parse(await readFile(join(dir, "tsconfig.json"), "utf8")) as {
+        compilerOptions?: {
+          experimentalDecorators?: boolean;
+          emitDecoratorMetadata?: boolean;
+          module?: string;
+          rootDir?: string;
+        };
+      };
+      expect(tsconfig.compilerOptions?.experimentalDecorators).toBe(true);
+      expect(tsconfig.compilerOptions?.emitDecoratorMetadata).toBe(true);
+      expect(tsconfig.compilerOptions?.module).toBe("CommonJS");
+      expect(tsconfig.compilerOptions?.rootDir).toBe(".");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("skips install-dependent baseline verifiers across all steps when skipInstall is set and upgrades react<18", async () => {
+    const srcDir = await initTempGitRepoFromFixture("react-17-app");
+    const outDir = await mkdtemp(join(tmpdir(), "newleaf-r17-outdir-"));
+    await rm(outDir, { recursive: true, force: true });
+    try {
+      await runPlan({
+        projectRoot: srcDir,
+        targets: ["react-to-nextjs"],
+        packDirs: [PACKS_DIR],
+        scanOptions: OFFLINE_MOCKS,
+      });
+
+      const targetRoot = await prepareOutDirWorkspace({ sourceRoot: srcDir, outDir });
+      const results = await runApplyAll({
+        projectRoot: targetRoot,
+        skipInstall: true,
+        ts: true,
+      });
+
+      expect(results.map((r) => r.stepId)).toEqual(["s1", "s2", "s3", "s4"]);
+      expect(results.every((r) => r.status === "success")).toBe(true);
+      expect(
+        results.every((r) => r.verify.some((v) => v.verifier === "typecheck" && v.status === "skipped")),
+      ).toBe(true);
+
+      const pkg = JSON.parse(await readFile(join(targetRoot, "package.json"), "utf8")) as {
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      };
+      expect(pkg.dependencies?.react).toBe("^18.3.1");
+      expect(pkg.dependencies?.["react-dom"]).toBe("^18.3.1");
+      expect(pkg.devDependencies?.typescript).toBe("^5.7.3");
+    } finally {
+      await rm(srcDir, { recursive: true, force: true });
+      await rm(outDir, { recursive: true, force: true });
     }
   });
 });

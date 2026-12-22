@@ -369,11 +369,33 @@ async function ensureNestTsconfig(projectRoot) {
     try {
       const raw = await readFile(tsconfigPath, "utf8");
       const existing = JSON.parse(raw);
-      existing.compilerOptions = {
+      let pkgType;
+      try {
+        const pkgRaw = await readFile(join(projectRoot, "package.json"), "utf8");
+        pkgType = JSON.parse(pkgRaw).type;
+      } catch {
+        // Ignore unreadable package.json
+      }
+      const nextCompilerOptions = {
         ...(existing.compilerOptions ?? {}),
         experimentalDecorators: true,
         emitDecoratorMetadata: true,
       };
+      if (
+        pkgType !== "module" &&
+        (nextCompilerOptions.module === "NodeNext" || nextCompilerOptions.module === "Node16")
+      ) {
+        nextCompilerOptions.module = "CommonJS";
+        delete nextCompilerOptions.moduleResolution;
+      }
+      if (
+        !nextCompilerOptions.rootDir &&
+        Array.isArray(existing.include) &&
+        existing.include.some((p) => typeof p === "string" && p.includes("*.ts"))
+      ) {
+        nextCompilerOptions.rootDir = ".";
+      }
+      existing.compilerOptions = nextCompilerOptions;
       if (
         Array.isArray(existing.include) &&
         !existing.include.includes("src/nest/**/*.ts") &&
@@ -699,6 +721,20 @@ export class LoggingInterceptor implements NestInterceptor {
 
 const projectRoot = resolve(process.argv[2] ?? process.cwd());
 const nestDir = join(projectRoot, "src", "nest");
+
+if (process.env.NEWLEAF_TS === "1") {
+  const preFiles = (await walkSourceFiles(projectRoot)).filter((f) => !f.startsWith(nestDir));
+  if (preFiles.some((f) => f.endsWith(".js"))) {
+    const initExpressTsPath = resolve(
+      import.meta.dirname,
+      "../../express-js-to-ts/transforms/init-express-ts.mjs",
+    );
+    if (await exists(initExpressTsPath)) {
+      await import(pathToFileURL(initExpressTsPath).href);
+    }
+  }
+}
+
 await mkdir(nestDir, { recursive: true });
 
 const ts = await loadTypeScript(projectRoot);

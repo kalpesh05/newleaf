@@ -220,6 +220,11 @@ export function createProgram(): Command {
       "Run npm --dry-run dependency resolution on planned dependencies",
       false,
     )
+    .option(
+      "--ts",
+      "Chain JS-to-TS conversion before NestJS scaffolding when applicable",
+      false,
+    )
     .option("--no-write", "Do not write .newleaf/plan.json")
     .action(
       async (
@@ -232,6 +237,7 @@ export function createProgram(): Command {
           suggest: boolean;
           offline: boolean;
           dryRunResolve: boolean;
+          ts: boolean;
           write: boolean;
         },
         cmd: Command,
@@ -268,6 +274,7 @@ export function createProgram(): Command {
             targets: allTargets,
             all: opts.all,
             safeMajorsOnly: opts.safeMajors,
+            ts: opts.ts,
             dryRunResolve: opts.dryRunResolve,
             scanOptions: {
               offline: opts.offline,

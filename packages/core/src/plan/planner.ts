@@ -841,6 +841,7 @@ export interface RunPlanOptions {
   targets?: string[];
   all?: boolean;
   safeMajorsOnly?: boolean;
+  ts?: boolean;
   packDirs?: string[];
   scanResult?: ScanResult;
   scanOptions?: Omit<RunScanOptions, "projectRoot">;
@@ -876,7 +877,14 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
 
   const steps: UpgradeStep[] = [];
   const warnings: string[] = [...scan.warnings];
-  const targets = options.targets ?? [];
+  const rawTargets = options.targets ?? [];
+  const normalizedTargets = rawTargets.map((t) => TARGET_ALIASES[t] ?? t);
+  const shouldPrependExpressTs =
+    Boolean(options.ts) &&
+    scan.project.language !== "ts" &&
+    normalizedTargets.includes("express-to-nestjs") &&
+    !normalizedTargets.includes("express-js-to-ts");
+  const targets = shouldPrependExpressTs ? ["express-js-to-ts", ...rawTargets] : rawTargets;
   const arch = await analyzeProjectArchitecture(root);
   const architectureInsights = buildArchitectureInsights(arch);
   const syntaxIssues = await scanSourceSyntaxIssues(root);
@@ -961,6 +969,10 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
       }
 
       const stepId = `s${String(steps.length + 1)}`;
+      const expressTsDep =
+        shouldPrependExpressTs && migrationPack.manifest.id === "express-to-nestjs"
+          ? steps.find((s) => s.packId === "express-js-to-ts")?.id
+          : undefined;
       steps.push({
         id: stepId,
         title: migrationPack.manifest.title,
@@ -979,7 +991,7 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
         risk: migrationPack.manifest.confidence === "low" ? "high" : "medium",
         targetRationale: `Migration pack ${migrationPack.manifest.id} (${migrationPack.manifest.status}) selected for target "${rawTarget}".`,
         blockers,
-        dependsOn: [],
+        dependsOn: expressTsDep ? [expressTsDep] : [],
         ...(refactorTargets.length > 0 ? { refactorTargets } : {}),
       });
       continue;
