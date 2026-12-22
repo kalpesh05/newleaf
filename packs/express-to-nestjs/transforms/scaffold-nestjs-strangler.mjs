@@ -371,6 +371,10 @@ async function ensureNestScripts(projectRoot, mainOutPath = "dist/main.js") {
       scripts["nest:dev"] = "tsx watch src/nest/main.ts";
       changed = true;
     }
+    if (!scripts["nest:test"]) {
+      scripts["nest:test"] = "jest --config src/nest/jest.config.cjs";
+      changed = true;
+    }
     if (changed) {
       pkg.scripts = scripts;
       await writeFile(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
@@ -686,6 +690,14 @@ if (ts && sourceFiles.length > 0) {
   const mainOutPath = await ensureNestTsconfig(projectRoot);
   await ensureNestCliJson(projectRoot);
   await ensureNestScripts(projectRoot, mainOutPath);
+  const jestConfigPath = join(nestDir, "jest.config.cjs");
+  if (!(await exists(jestConfigPath))) {
+    await writeFile(
+      jestConfigPath,
+      `module.exports = {\n  rootDir: ".",\n  testRegex: ".*\\\\.spec\\\\.ts$",\n  transform: {\n    "^.+\\\\.ts$": ["ts-jest", { tsconfig: "<rootDir>/../../tsconfig.json" }],\n  },\n  testEnvironment: "node",\n};\n`,
+      "utf8",
+    );
+  }
   await writeCommonArchitecture(nestDir, infraFlags);
 
   const mountPrefixes = await scanMountPrefixes(ts, sourceFiles);
@@ -709,7 +721,7 @@ if (ts && sourceFiles.length > 0) {
     const svcProp = `${toCamelCase(slug)}Service`;
     const fileKey = file.replace(/\.(ts|js)$/i, "");
     const inferredMount = mountPrefixes.get(fileKey);
-    const hasAbsoluteVersionPrefix = routes.every((r) => /^\/?api\//i.test(r.path));
+    const hasAbsoluteVersionPrefix = routes.some((r) => /^\/?api\//i.test(r.path));
     const controllerPrefix =
       inferredMount !== undefined
         ? inferredMount
