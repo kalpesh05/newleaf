@@ -310,7 +310,7 @@ export function createLlmProvider(config: NewLeafConfig): LlmProvider {
 
   if (process.env.ANTHROPIC_API_KEY) {
     return new AnthropicProvider({
-      model: "claude-sonnet-4-20250514",
+      model: process.env.ANTHROPIC_MODEL || "claude-sonnet-4-20250514",
       apiKeyEnv: "ANTHROPIC_API_KEY",
     });
   }
@@ -318,14 +318,14 @@ export function createLlmProvider(config: NewLeafConfig): LlmProvider {
   if (process.env.OPENAI_API_KEY) {
     return new OpenAICompatibleProvider({
       name: "openai",
-      model: "gpt-4o",
+      model: process.env.OPENAI_MODEL || "gpt-4o",
       apiKeyEnv: "OPENAI_API_KEY",
     });
   }
 
   if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) {
     return new GeminiProvider({
-      model: "gemini-2.5-flash",
+      model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
       apiKeyEnv: process.env.GEMINI_API_KEY ? "GEMINI_API_KEY" : "GOOGLE_API_KEY",
     });
   }
@@ -333,7 +333,7 @@ export function createLlmProvider(config: NewLeafConfig): LlmProvider {
   if (process.env.OPENROUTER_API_KEY) {
     return new OpenAICompatibleProvider({
       name: "openrouter",
-      model: "anthropic/claude-sonnet-4",
+      model: process.env.OPENROUTER_MODEL || "anthropic/claude-sonnet-4",
       apiKeyEnv: "OPENROUTER_API_KEY",
       baseUrl: PROVIDER_DEFAULT_BASE_URLS.openrouter,
     });
@@ -342,7 +342,7 @@ export function createLlmProvider(config: NewLeafConfig): LlmProvider {
   if (process.env.GROQ_API_KEY) {
     return new OpenAICompatibleProvider({
       name: "groq",
-      model: "llama-3.3-70b-versatile",
+      model: process.env.GROQ_MODEL || "llama-3.3-70b-versatile",
       apiKeyEnv: "GROQ_API_KEY",
       baseUrl: PROVIDER_DEFAULT_BASE_URLS.groq,
     });
