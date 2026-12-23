@@ -21,6 +21,26 @@ npx next build
 npm start
 ```
 
+## Quickstart: Migrate Node/Express → TypeScript & NestJS
+
+```bash
+# 1. Plan & apply JS -> TS + NestJS (no AI key needed)
+npx --yes --prefer-online @kalpesh05/newleaf@latest plan --target express-to-nestjs --ts
+npx --yes --prefer-online @kalpesh05/newleaf@latest apply --all --ts --out-dir ../my-app-nest
+
+cd ../my-app-nest
+npm run nest:build && npm run nest:test
+npm run nest:start
+```
+
+- **Without an AI key:** Converts `.js` → `.ts`, scaffolds full NestJS 11 architecture (`ConfigModule`, `DatabaseModule`, `RedisModule`, `AuthGuard`, `ValidationPipe`, domain-split modules), and auto-mounts legacy Express routers so your app runs immediately.
+- **With an AI key (`port --all`):** Rewrites legacy Express handlers into native NestJS services & `class-validator` DTOs, verifies with `nest:build` + `nest:test`, and reports live progress + token usage. Supports `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, or `newleaf.config.json`.
+
+```bash
+export GEMINI_API_KEY="your-key"
+npx @kalpesh05/newleaf@latest port --all
+```
+
 ## Common Commands
 
 ```bash

@@ -89,6 +89,52 @@ npm start
 
 ---
 
+## Quickstart: Migrate Node/Express → TypeScript & NestJS
+
+### Step 1 & 2: Deterministic Migration (No AI Key Needed)
+
+```bash
+cd /path/to/your-express-app
+
+# 1. Plan JS -> TS + NestJS migration
+npx --yes --prefer-online @kalpesh05/newleaf@latest plan --target express-to-nestjs --ts
+
+# 2. Apply into a fresh directory (leaves original repo untouched)
+npx --yes --prefer-online @kalpesh05/newleaf@latest apply --all --ts --out-dir ../my-app-nest
+
+# 3. Verify & run immediately
+cd ../my-app-nest
+npm run nest:build && npm run nest:test
+npm run nest:start
+```
+
+**What you get without an AI key:**
+- Full TypeScript conversion of your Express `.js` codebase (`tsconfig.json`, ambient types, `@types/*`).
+- Complete NestJS 11 architecture (`src/nest/main.ts`, `AppModule`, `ConfigModule`, `DatabaseModule`, `RedisModule`, `AuthGuard`, `AllExceptionsFilter`, `LoggingInterceptor`, `ValidationPipe`, `nest-cli.json`, Jest `ts-jest` config, and generic domain-split modules under `src/nest/modules/<domain>/`).
+- **Your app still works immediately** because `src/nest/main.ts` auto-mounts your legacy Express routers as a strangler fallback (`app.use(legacyRouter)`), while new features can be written directly in NestJS.
+
+### Step 3: AI-Assisted Business Logic Porting (Optional, Uses Your AI Key)
+
+When you want NewLeaf to rewrite the legacy Express route/controller handlers inside each scaffolded module into **native NestJS `@Injectable()` services + `class-validator` DTOs** (and uncomment the NestJS controller routes so they replace the Express fallback):
+
+```bash
+# Set any supported AI key (auto-detected)
+export GEMINI_API_KEY="your-key"       # or GOOGLE_API_KEY
+# OR: export ANTHROPIC_API_KEY="your-key"
+# OR: export OPENAI_API_KEY="your-key"
+# OR: export OPENROUTER_API_KEY="your-key"
+# OR: export GROQ_API_KEY="your-key"
+
+# Preview or port one module, or port all modules with live progress & token usage
+npx @kalpesh05/newleaf@latest port --list
+npx @kalpesh05/newleaf@latest port --module auth --dry-run
+npx @kalpesh05/newleaf@latest port --all
+```
+
+If you skip Step 3 (no AI key), nothing breaks — all endpoints keep running via the NestJS strangler fallback, and you can port modules later either with `newleaf port` or manually.
+
+---
+
 ## Other CLI Commands
 
 ```bash
