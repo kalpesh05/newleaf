@@ -444,7 +444,21 @@ if (!(await exists(tsconfigPath))) {
   await writeFile(tsconfigPath, `${JSON.stringify(tsconfig, null, 2)}\n`, "utf8");
 }
 
+async function ensureDistGitignored(projectRoot) {
+  const gitignorePath = join(projectRoot, ".gitignore");
+  try {
+    if (!(await exists(gitignorePath))) return;
+    const content = await readFile(gitignorePath, "utf8");
+    if (/^\s*\/?dist\/?\s*$/m.test(content)) return;
+    const prefix = content.length > 0 && !content.endsWith("\n") ? "\n" : "";
+    await writeFile(gitignorePath, `${content}${prefix}dist/\n`, "utf8");
+  } catch {
+    // Ignore unwritable .gitignore
+  }
+}
+
 await updatePackageScripts(projectRoot, !isSimpleFixture);
+await ensureDistGitignored(projectRoot);
 
 if (isSimpleFixture || !ts) {
   for (const jsFile of jsFiles) {

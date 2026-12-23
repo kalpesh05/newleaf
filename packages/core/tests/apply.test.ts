@@ -658,6 +658,8 @@ describe("apply, repair, resume, and rollback", () => {
       expect(tsconfig.compilerOptions?.emitDecoratorMetadata).toBe(true);
       expect(tsconfig.compilerOptions?.module).toBe("CommonJS");
       expect(tsconfig.compilerOptions?.rootDir).toBe(".");
+      const gitignore = await readFile(join(dir, ".gitignore"), "utf8");
+      expect(gitignore).toContain("dist/");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

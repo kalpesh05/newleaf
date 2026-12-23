@@ -411,6 +411,19 @@ async function ensureNestTsconfig(projectRoot) {
 
   await writeFile(tsconfigPath, `${JSON.stringify(tsconfig, null, 2)}\n`, "utf8");
   const outDir = tsconfig.compilerOptions?.outDir ?? "dist";
+  try {
+    const gitignorePath = join(projectRoot, ".gitignore");
+    if (await exists(gitignorePath)) {
+      const content = await readFile(gitignorePath, "utf8");
+      const outPattern = new RegExp(`^\\s*/?${outDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/?\\s*$`, "m");
+      if (!outPattern.test(content)) {
+        const prefix = content.length > 0 && !content.endsWith("\n") ? "\n" : "";
+        await writeFile(gitignorePath, `${content}${prefix}${outDir}/\n`, "utf8");
+      }
+    }
+  } catch {
+    // Ignore unwritable .gitignore
+  }
   const rootDir = tsconfig.compilerOptions?.rootDir;
   return rootDir === "." ? `${outDir}/src/nest/main.js` : `${outDir}/main.js`;
 }
