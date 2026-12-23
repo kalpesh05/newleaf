@@ -38,7 +38,7 @@ export const RepairConfigSchema = z
 
 export const LlmConfigSchema = z
   .object({
-    provider: z.enum(["anthropic", "openai", "openai-compatible"]),
+    provider: z.enum(["anthropic", "openai", "openai-compatible", "gemini", "openrouter", "groq"]),
     model: z.string().min(1),
     apiKeyEnv: z.string().min(1),
     baseUrl: z.string().url().optional(),

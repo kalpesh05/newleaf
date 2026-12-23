@@ -5,10 +5,9 @@ import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { runInteractiveWizard } from "./interactive.js";
 import {
-  AnthropicProvider,
-  OpenAICompatibleProvider,
   NewLeafError,
   buildVerifyReceipt,
+  createLlmProvider,
   createLogger,
   detectProject,
   getStatus,
@@ -383,18 +382,7 @@ export function createProgram(): Command {
           const config = await loadConfig(projectRoot);
           let llmProvider: LlmProvider | undefined;
           if (config.repair.enabled && config.llm) {
-            llmProvider =
-              config.llm.provider === "anthropic"
-                ? new AnthropicProvider({
-                    model: config.llm.model,
-                    apiKeyEnv: config.llm.apiKeyEnv,
-                  })
-                : new OpenAICompatibleProvider({
-                    name: config.llm.provider,
-                    model: config.llm.model,
-                    apiKeyEnv: config.llm.apiKeyEnv,
-                    ...(config.llm.baseUrl !== undefined ? { baseUrl: config.llm.baseUrl } : {}),
-                  });
+            llmProvider = createLlmProvider(config);
           }
 
           if (opts.all) {
@@ -433,7 +421,7 @@ export function createProgram(): Command {
                 process.stderr.write(`[newleaf] Verification receipt: ${mdPath}\n`);
                 if (parsedPlan?.steps.some((s) => s.packId === "express-to-nestjs")) {
                   process.stderr.write(
-                    "[newleaf] Next: export ANTHROPIC_API_KEY or OPENAI_API_KEY and run `newleaf port --all` to AI-port scaffolded modules into native NestJS services & DTOs.\n",
+                    "[newleaf] Next: export GEMINI_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, or GROQ_API_KEY and run `newleaf port --all` to AI-port scaffolded modules into native NestJS services & DTOs.\n",
                   );
                 }
               }
@@ -751,7 +739,7 @@ export function createProgram(): Command {
   program
     .command("port")
     .description(
-      "AI-assisted porting of scaffolded NestJS modules from legacy Express handlers (requires ANTHROPIC_API_KEY, OPENAI_API_KEY, or newleaf.config.json llm config)",
+      "AI-assisted porting of scaffolded NestJS modules from legacy Express handlers (supports GEMINI_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, GROQ_API_KEY, or newleaf.config.json)",
     )
     .option("--module <slug>", "NestJS module slug under src/nest/modules/ (e.g. v1-app-tables)")
     .option("--all", "Port all NestJS modules under src/nest/modules/ sequentially", false)

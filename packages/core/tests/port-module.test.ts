@@ -2,7 +2,14 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { FakeLlmProvider, listNestModules, portAllNestModules, portNestModule } from "../src/index.js";
+import {
+  FakeLlmProvider,
+  createLlmProvider,
+  listNestModules,
+  portAllNestModules,
+  portNestModule,
+  validateConfig,
+} from "../src/index.js";
 
 async function createSampleNestWorkspace(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "newleaf-port-module-"));
@@ -202,6 +209,69 @@ describe("portNestModule", () => {
       ]);
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("auto-detects GEMINI_API_KEY, GOOGLE_API_KEY, OPENROUTER_API_KEY, GROQ_API_KEY, OPENAI_API_KEY, and ANTHROPIC_API_KEY", () => {
+    const keys = [
+      "ANTHROPIC_API_KEY",
+      "OPENAI_API_KEY",
+      "GEMINI_API_KEY",
+      "GOOGLE_API_KEY",
+      "OPENROUTER_API_KEY",
+      "GROQ_API_KEY",
+    ] as const;
+    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+
+    const clearAll = () => {
+      for (const k of keys) Reflect.deleteProperty(process.env, k);
+    };
+
+    try {
+      clearAll();
+      const emptyCfg = validateConfig({});
+      expect(() => createLlmProvider(emptyCfg)).toThrow(/No LLM provider configured/i);
+
+      clearAll();
+      process.env.GEMINI_API_KEY = "test-gemini";
+      expect(createLlmProvider(emptyCfg).name).toBe("gemini");
+
+      clearAll();
+      process.env.GOOGLE_API_KEY = "test-google";
+      expect(createLlmProvider(emptyCfg).name).toBe("gemini");
+
+      clearAll();
+      process.env.OPENROUTER_API_KEY = "test-openrouter";
+      expect(createLlmProvider(emptyCfg).name).toBe("openrouter");
+
+      clearAll();
+      process.env.GROQ_API_KEY = "test-groq";
+      expect(createLlmProvider(emptyCfg).name).toBe("groq");
+
+      clearAll();
+      process.env.OPENAI_API_KEY = "test-openai";
+      expect(createLlmProvider(emptyCfg).name).toBe("openai");
+
+      clearAll();
+      process.env.ANTHROPIC_API_KEY = "test-anthropic";
+      expect(createLlmProvider(emptyCfg).name).toBe("anthropic");
+
+      const explicitGeminiCfg = validateConfig({
+        llm: {
+          provider: "gemini",
+          model: "gemini-2.5-pro",
+          apiKeyEnv: "GEMINI_API_KEY",
+        },
+      });
+      expect(createLlmProvider(explicitGeminiCfg).name).toBe("gemini");
+    } finally {
+      for (const k of keys) {
+        if (saved[k] === undefined) {
+          Reflect.deleteProperty(process.env, k);
+        } else {
+          process.env[k] = saved[k];
+        }
+      }
     }
   });
 });

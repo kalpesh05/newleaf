@@ -184,6 +184,12 @@ export class FakeLlmProvider implements LlmProvider {
   }
 }
 
+const PROVIDER_DEFAULT_BASE_URLS = {
+  gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
+  openrouter: "https://openrouter.ai/api/v1",
+  groq: "https://api.groq.com/openai/v1",
+} as const;
+
 export function createLlmProvider(config: NewLeafConfig): LlmProvider {
   if (config.llm) {
     if (config.llm.provider === "anthropic") {
@@ -192,11 +198,15 @@ export function createLlmProvider(config: NewLeafConfig): LlmProvider {
         apiKeyEnv: config.llm.apiKeyEnv,
       });
     }
+    const defaultBaseUrl = (PROVIDER_DEFAULT_BASE_URLS as Record<string, string>)[
+      config.llm.provider
+    ];
+    const baseUrl = config.llm.baseUrl ?? defaultBaseUrl;
     return new OpenAICompatibleProvider({
       name: config.llm.provider,
       model: config.llm.model,
       apiKeyEnv: config.llm.apiKeyEnv,
-      ...(config.llm.baseUrl !== undefined ? { baseUrl: config.llm.baseUrl } : {}),
+      ...(baseUrl !== undefined ? { baseUrl } : {}),
     });
   }
 
@@ -215,12 +225,39 @@ export function createLlmProvider(config: NewLeafConfig): LlmProvider {
     });
   }
 
+  if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) {
+    return new OpenAICompatibleProvider({
+      name: "gemini",
+      model: "gemini-2.5-flash",
+      apiKeyEnv: process.env.GEMINI_API_KEY ? "GEMINI_API_KEY" : "GOOGLE_API_KEY",
+      baseUrl: PROVIDER_DEFAULT_BASE_URLS.gemini,
+    });
+  }
+
+  if (process.env.OPENROUTER_API_KEY) {
+    return new OpenAICompatibleProvider({
+      name: "openrouter",
+      model: "anthropic/claude-sonnet-4",
+      apiKeyEnv: "OPENROUTER_API_KEY",
+      baseUrl: PROVIDER_DEFAULT_BASE_URLS.openrouter,
+    });
+  }
+
+  if (process.env.GROQ_API_KEY) {
+    return new OpenAICompatibleProvider({
+      name: "groq",
+      model: "llama-3.3-70b-versatile",
+      apiKeyEnv: "GROQ_API_KEY",
+      baseUrl: PROVIDER_DEFAULT_BASE_URLS.groq,
+    });
+  }
+
   throw new NewLeafError({
     code: "E_CONFIG_INVALID",
     message: "No LLM provider configured for module porting.",
     likelyCause:
-      "Neither newleaf.config.json (llm section) nor ANTHROPIC_API_KEY / OPENAI_API_KEY is set.",
+      "Neither newleaf.config.json (llm section) nor ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY is set.",
     nextStep:
-      "Set ANTHROPIC_API_KEY or OPENAI_API_KEY, or add an llm section in newleaf.config.json.",
+      "Set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, or GROQ_API_KEY, or add an llm section in newleaf.config.json.",
   });
 }
