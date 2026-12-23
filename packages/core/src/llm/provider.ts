@@ -87,9 +87,10 @@ export class AnthropicProvider implements LlmProvider {
     });
 
     if (!res.ok) {
+      const errBody = (await res.text().catch(() => "")).slice(0, 300);
       throw new NewLeafError({
         code: "E_COMMAND_FAILED",
-        message: `Anthropic API returned HTTP ${String(res.status)}`,
+        message: `Anthropic API returned HTTP ${String(res.status)}${errBody ? `: ${errBody}` : ""}`,
         likelyCause: "Invalid API key, model name, or rate limit.",
         nextStep: "Check your Anthropic credentials and model configuration.",
       });
@@ -145,9 +146,10 @@ export class OpenAICompatibleProvider implements LlmProvider {
     });
 
     if (!res.ok) {
+      const errBody = (await res.text().catch(() => "")).slice(0, 300);
       throw new NewLeafError({
         code: "E_COMMAND_FAILED",
-        message: `OpenAI-compatible API returned HTTP ${String(res.status)}`,
+        message: `OpenAI-compatible API returned HTTP ${String(res.status)}${errBody ? `: ${errBody}` : ""}`,
         likelyCause: "Invalid endpoint, credentials, or model.",
         nextStep: "Check your LLM provider settings in newleaf.config.json.",
       });
@@ -184,8 +186,97 @@ export class FakeLlmProvider implements LlmProvider {
   }
 }
 
+const GeminiResponseSchema = z.object({
+  candidates: z
+    .array(
+      z.object({
+        content: z
+          .object({
+            parts: z.array(z.object({ text: z.string().optional() })).optional(),
+          })
+          .optional(),
+      }),
+    )
+    .optional(),
+  usageMetadata: z
+    .object({
+      promptTokenCount: z.number().optional(),
+      candidatesTokenCount: z.number().optional(),
+    })
+    .optional(),
+});
+
+export class GeminiProvider implements LlmProvider {
+  public readonly name = "gemini";
+  private readonly model: string;
+  private readonly apiKeyEnv: string;
+  private readonly baseUrl?: string;
+
+  constructor(options: { model: string; apiKeyEnv?: string; baseUrl?: string }) {
+    this.model = options.model;
+    this.apiKeyEnv = options.apiKeyEnv ?? "GEMINI_API_KEY";
+    if (options.baseUrl !== undefined) this.baseUrl = options.baseUrl;
+  }
+
+  public async propose(input: LlmProposeInput): Promise<LlmProposeOutput> {
+    const apiKey = process.env[this.apiKeyEnv] ?? "";
+    if (!apiKey) {
+      throw new NewLeafError({
+        code: "E_CONFIG_INVALID",
+        message: `Missing API key in environment variable ${this.apiKeyEnv}`,
+        likelyCause: "Gemini provider is enabled without setting GEMINI_API_KEY or GOOGLE_API_KEY.",
+        nextStep: `Export ${this.apiKeyEnv} or configure another provider in newleaf.config.json.`,
+      });
+    }
+
+    const isVertexExpressKey = apiKey.startsWith("AQ.");
+    const defaultEndpoint = isVertexExpressKey
+      ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${this.model}:generateContent`
+      : `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:generateContent`;
+    const endpoint = this.baseUrl
+      ? `${this.baseUrl.replace(/\/$/, "")}/models/${this.model}:generateContent`
+      : defaultEndpoint;
+
+    const res = await fetch(`${endpoint}?key=${encodeURIComponent(apiKey)}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: input.system }] },
+        contents: input.messages.map((m) => ({
+          role: m.role === "assistant" ? "model" : "user",
+          parts: [{ text: m.content }],
+        })),
+        generationConfig: {
+          maxOutputTokens: input.maxOutputTokens,
+        },
+      }),
+    });
+
+    if (!res.ok) {
+      const errBody = (await res.text().catch(() => "")).slice(0, 300);
+      throw new NewLeafError({
+        code: "E_COMMAND_FAILED",
+        message: `Gemini API returned HTTP ${String(res.status)}${errBody ? `: ${errBody}` : ""}`,
+        likelyCause: "Invalid API key, model name, or quota limit.",
+        nextStep:
+          "Use a Google AI Studio key (AIza...) or Vertex AI Express key (AQ...), or check GEMINI_API_KEY.",
+      });
+    }
+
+    const parsed = GeminiResponseSchema.parse(await res.json());
+    const parts = parsed.candidates?.[0]?.content?.parts ?? [];
+    const text = parts.map((p) => p.text ?? "").join("");
+    return {
+      text,
+      usage: {
+        inputTokens: parsed.usageMetadata?.promptTokenCount ?? 0,
+        outputTokens: parsed.usageMetadata?.candidatesTokenCount ?? 0,
+      },
+    };
+  }
+}
+
 const PROVIDER_DEFAULT_BASE_URLS = {
-  gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
   openrouter: "https://openrouter.ai/api/v1",
   groq: "https://api.groq.com/openai/v1",
 } as const;
@@ -196,6 +287,13 @@ export function createLlmProvider(config: NewLeafConfig): LlmProvider {
       return new AnthropicProvider({
         model: config.llm.model,
         apiKeyEnv: config.llm.apiKeyEnv,
+      });
+    }
+    if (config.llm.provider === "gemini") {
+      return new GeminiProvider({
+        model: config.llm.model,
+        apiKeyEnv: config.llm.apiKeyEnv,
+        ...(config.llm.baseUrl !== undefined ? { baseUrl: config.llm.baseUrl } : {}),
       });
     }
     const defaultBaseUrl = (PROVIDER_DEFAULT_BASE_URLS as Record<string, string>)[
@@ -226,11 +324,9 @@ export function createLlmProvider(config: NewLeafConfig): LlmProvider {
   }
 
   if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) {
-    return new OpenAICompatibleProvider({
-      name: "gemini",
+    return new GeminiProvider({
       model: "gemini-2.5-flash",
       apiKeyEnv: process.env.GEMINI_API_KEY ? "GEMINI_API_KEY" : "GOOGLE_API_KEY",
-      baseUrl: PROVIDER_DEFAULT_BASE_URLS.gemini,
     });
   }
 

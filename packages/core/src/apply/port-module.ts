@@ -526,7 +526,10 @@ export async function portAllNestModules(
         phase: "error",
         error: message,
       });
-      if (options.stopOnError) {
+      const isFatalProviderError =
+        (error instanceof NewLeafError && error.code === "E_CONFIG_INVALID") ||
+        /API returned HTTP (401|403|404)\b/.test(message);
+      if (options.stopOnError || isFatalProviderError) {
         break;
       }
     }
