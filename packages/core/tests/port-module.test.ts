@@ -117,6 +117,12 @@ describe("portNestModule", () => {
         "src/nest/modules/tables/tables.controller.ts",
       ]);
       expect(res.replayResult?.status).toBe("pass");
+      expect(res.tokenUsage).toEqual({
+        provider: "fake",
+        inputTokens: 100,
+        outputTokens: 50,
+        totalTokens: 150,
+      });
 
       const updatedSvc = await readFile(
         join(dir, "src", "nest", "modules", "tables", "tables.service.ts"),
@@ -201,6 +207,12 @@ describe("portNestModule", () => {
       expect(batch.total).toBe(2);
       expect(batch.succeeded).toBe(2);
       expect(batch.failed).toBe(0);
+      expect(batch.tokenUsage).toEqual({
+        provider: "fake",
+        inputTokens: 200,
+        outputTokens: 100,
+        totalTokens: 300,
+      });
       expect(events).toEqual([
         "1/2:orders:start",
         "1/2:orders:done",

@@ -50,6 +50,25 @@ const OpenAIResponseSchema = z.object({
     .optional(),
 });
 
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  maxRetries = 2,
+): Promise<Response> {
+  let lastRes: Response | undefined;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const res = await fetch(url, init);
+    if (res.ok || (res.status !== 429 && res.status !== 503 && res.status !== 529)) {
+      return res;
+    }
+    lastRes = res;
+    if (attempt < maxRetries) {
+      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+    }
+  }
+  return lastRes as Response;
+}
+
 export class AnthropicProvider implements LlmProvider {
   public readonly name = "anthropic";
   private readonly model: string;
@@ -71,7 +90,7 @@ export class AnthropicProvider implements LlmProvider {
       });
     }
 
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
+    const res = await fetchWithRetry("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -132,7 +151,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
       });
     }
 
-    const res = await fetch(`${this.baseUrl}/chat/completions`, {
+    const res = await fetchWithRetry(`${this.baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -234,7 +253,7 @@ export class GeminiProvider implements LlmProvider {
       ? `${this.baseUrl.replace(/\/$/, "")}/models/${this.model}:generateContent`
       : defaultEndpoint;
 
-    const res = await fetch(endpoint, {
+    const res = await fetchWithRetry(endpoint, {
       method: "POST",
       headers: {
         "content-type": "application/json",

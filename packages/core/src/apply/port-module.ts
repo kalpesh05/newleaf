@@ -34,6 +34,13 @@ export interface PortModuleOptions {
   logger?: Logger;
 }
 
+export interface TokenUsageSummary {
+  provider: string;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
 export interface PortModuleResult {
   moduleSlug: string;
   moduleDir: string;
@@ -43,6 +50,7 @@ export interface PortModuleResult {
   verified: boolean;
   verifyResults: VerifyResult[];
   replayResult?: VerifyResult;
+  tokenUsage: TokenUsageSummary;
   summary: string;
   dryRun: boolean;
   proposed?: PortModuleLlmOutput;
@@ -322,6 +330,8 @@ export async function portNestModule(options: PortModuleOptions): Promise<PortMo
     maxOutputTokens: 4096,
   });
 
+  let inputTokens = initialResp.usage.inputTokens;
+  let outputTokens = initialResp.usage.outputTokens;
   let currentProposal = parseJsonFromLlm(initialResp.text);
 
   if (options.dryRun) {
@@ -333,6 +343,12 @@ export async function portNestModule(options: PortModuleOptions): Promise<PortMo
       attempts: 1,
       verified: false,
       verifyResults: [],
+      tokenUsage: {
+        provider: llm.name,
+        inputTokens,
+        outputTokens,
+        totalTokens: inputTokens + outputTokens,
+      },
       summary: currentProposal.summary ?? `Dry-run proposal generated for module "${slug}".`,
       dryRun: true,
       proposed: currentProposal,
@@ -394,6 +410,8 @@ export async function portNestModule(options: PortModuleOptions): Promise<PortMo
         maxOutputTokens: 4096,
       });
 
+      inputTokens += repairResp.usage.inputTokens;
+      outputTokens += repairResp.usage.outputTokens;
       currentProposal = parseJsonFromLlm(repairResp.text);
       updatedFiles = [...new Set([...updatedFiles, ...(await writeProposal(currentProposal))])];
       check = await runModuleChecks(root, options.logger);
@@ -425,6 +443,12 @@ export async function portNestModule(options: PortModuleOptions): Promise<PortMo
     verified,
     verifyResults,
     ...(replayResult !== undefined ? { replayResult } : {}),
+    tokenUsage: {
+      provider: llm.name,
+      inputTokens,
+      outputTokens,
+      totalTokens: inputTokens + outputTokens,
+    },
     summary: currentProposal.summary ?? `Ported NestJS module "${slug}".`,
     dryRun: false,
   };
@@ -447,6 +471,7 @@ export interface PortAllModulesOptions {
     moduleSlug: string;
     phase: "start" | "done" | "error";
     verified?: boolean;
+    totalTokens?: number;
     error?: string;
   }) => void;
 }
@@ -455,6 +480,7 @@ export interface PortAllModulesResult {
   total: number;
   succeeded: number;
   failed: number;
+  tokenUsage: TokenUsageSummary;
   results: PortModuleResult[];
   errors: Array<{ moduleSlug: string; message: string }>;
 }
@@ -511,6 +537,7 @@ export async function portAllNestModules(
         moduleSlug,
         phase: "done",
         verified: res.dryRun || res.verified,
+        totalTokens: res.tokenUsage.totalTokens,
       });
       if (!res.dryRun && !res.verified && options.stopOnError) {
         errors.push({ moduleSlug, message: "Verification failed after repair attempts." });
@@ -537,11 +564,19 @@ export async function portAllNestModules(
 
   const succeeded = results.filter((r) => r.dryRun || r.verified).length;
   const failed = modules.length - succeeded;
+  const totalInputTokens = results.reduce((sum, r) => sum + r.tokenUsage.inputTokens, 0);
+  const totalOutputTokens = results.reduce((sum, r) => sum + r.tokenUsage.outputTokens, 0);
 
   return {
     total: modules.length,
     succeeded,
     failed,
+    tokenUsage: {
+      provider: llm.name,
+      inputTokens: totalInputTokens,
+      outputTokens: totalOutputTokens,
+      totalTokens: totalInputTokens + totalOutputTokens,
+    },
     results,
     errors,
   };

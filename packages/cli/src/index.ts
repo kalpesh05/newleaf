@@ -806,8 +806,12 @@ export function createProgram(): Command {
                           `[newleaf] [${String(ev.index)}/${String(ev.total)}] Porting ${ev.moduleSlug}...\n`,
                         );
                       } else if (ev.phase === "done") {
+                        const tokNote =
+                          ev.totalTokens !== undefined
+                            ? ` (${ev.totalTokens.toLocaleString()} tokens)`
+                            : "";
                         process.stderr.write(
-                          `[newleaf] [${String(ev.index)}/${String(ev.total)}] ${ev.moduleSlug}: ${ev.verified ? "ok" : "failed"}\n`,
+                          `[newleaf] [${String(ev.index)}/${String(ev.total)}] ${ev.moduleSlug}: ${ev.verified ? "ok" : "failed"}${tokNote}\n`,
                         );
                       } else {
                         process.stderr.write(
@@ -823,6 +827,9 @@ export function createProgram(): Command {
             } else {
               process.stdout.write(
                 `[newleaf] Ported ${String(batch.succeeded)}/${String(batch.total)} module(s) (${String(batch.failed)} failed).\n`,
+              );
+              process.stdout.write(
+                `[newleaf] AI token usage (${batch.tokenUsage.provider}): input=${batch.tokenUsage.inputTokens.toLocaleString()} output=${batch.tokenUsage.outputTokens.toLocaleString()} total=${batch.tokenUsage.totalTokens.toLocaleString()}\n`,
               );
               for (const err of batch.errors) {
                 process.stderr.write(`[newleaf] Failed ${err.moduleSlug}: ${err.message}\n`);
@@ -859,6 +866,9 @@ export function createProgram(): Command {
               );
               process.stdout.write(
                 `[newleaf] Verified: ${result.verified ? "pass" : "fail"} (attempts=${String(result.attempts)})\n`,
+              );
+              process.stdout.write(
+                `[newleaf] AI token usage (${result.tokenUsage.provider}): input=${result.tokenUsage.inputTokens.toLocaleString()} output=${result.tokenUsage.outputTokens.toLocaleString()} total=${result.tokenUsage.totalTokens.toLocaleString()}\n`,
               );
             }
           }
