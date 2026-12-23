@@ -229,17 +229,17 @@ export class GeminiProvider implements LlmProvider {
       });
     }
 
-    const isVertexExpressKey = apiKey.startsWith("AQ.");
-    const defaultEndpoint = isVertexExpressKey
-      ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${this.model}:generateContent`
-      : `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:generateContent`;
+    const defaultEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:generateContent`;
     const endpoint = this.baseUrl
       ? `${this.baseUrl.replace(/\/$/, "")}/models/${this.model}:generateContent`
       : defaultEndpoint;
 
-    const res = await fetch(`${endpoint}?key=${encodeURIComponent(apiKey)}`, {
+    const res = await fetch(endpoint, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: input.system }] },
         contents: input.messages.map((m) => ({
