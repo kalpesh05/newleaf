@@ -836,12 +836,46 @@ function buildArchitectureInsights(arch: ProjectArchitectureSummary): string[] {
   return insights;
 }
 
+export type NestTargetVersion = "10" | "11" | "12";
+
+const NEST_CONFIG_VERSION_BY_MAJOR: Record<NestTargetVersion, string> = {
+  "10": "^3.2.0",
+  "11": "^4.0.0",
+  "12": "^12.0.0",
+};
+
+function applyNestVersionOverrides(
+  changes: DependencyChange[],
+  nestVersion: NestTargetVersion,
+): DependencyChange[] {
+  const coreRange = `^${nestVersion}.0.0`;
+  const configRange = NEST_CONFIG_VERSION_BY_MAJOR[nestVersion];
+  return changes.map((dc) => {
+    if (
+      dc.name === "@nestjs/core" ||
+      dc.name === "@nestjs/common" ||
+      dc.name === "@nestjs/platform-express" ||
+      dc.name === "@nestjs/testing"
+    ) {
+      return { ...dc, to: coreRange };
+    }
+    if (dc.name === "@nestjs/config") {
+      return { ...dc, to: configRange };
+    }
+    if (nestVersion === "10" && dc.name === "@types/express") {
+      return { ...dc, to: "^4.17.21" };
+    }
+    return dc;
+  });
+}
+
 export interface RunPlanOptions {
   projectRoot: string;
   targets?: string[];
   all?: boolean;
   safeMajorsOnly?: boolean;
   ts?: boolean;
+  nestVersion?: NestTargetVersion;
   packDirs?: string[];
   scanResult?: ScanResult;
   scanOptions?: Omit<RunScanOptions, "projectRoot">;
@@ -907,7 +941,15 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
       if (migrationPack.manifest.status === "draft") {
         warnings.push(`Pack "${migrationPack.manifest.id}" has status "draft" (unverified).`);
       }
-      const { blockers, dependencyChanges } = evaluatePackBlockers(migrationPack, scan);
+      const { blockers, dependencyChanges: rawDependencyChanges } = evaluatePackBlockers(
+        migrationPack,
+        scan,
+      );
+      const isExpressToNest = migrationPack.manifest.id === "express-to-nestjs";
+      const targetNestVersion = isExpressToNest ? options.nestVersion : undefined;
+      const dependencyChanges = targetNestVersion
+        ? applyNestVersionOverrides(rawDependencyChanges, targetNestVersion)
+        : rawDependencyChanges;
       if (arch.entryPoints.length > 0) {
         warnings.push(`Detected entrypoints: ${arch.entryPoints.join(", ")}.`);
       }
@@ -978,7 +1020,7 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
         title: migrationPack.manifest.title,
         packId: migrationPack.manifest.id,
         from: migrationPack.manifest.from,
-        to: migrationPack.manifest.to,
+        to: targetNestVersion ? `nestjs-${targetNestVersion}` : migrationPack.manifest.to,
         dependencyChanges,
         transforms: migrationPack.manifest.transforms.map((t) => ({
           id: t.id,
@@ -997,21 +1039,36 @@ export async function runPlan(options: RunPlanOptions): Promise<UpgradePlan> {
       continue;
     }
 
-    const { subject, targetVersion } = parseTargetSpec(rawTarget);
-    const currentVer = getCurrentSubjectVersion(scan, subject);
-    if (!currentVer) {
-      warnings.push(`Could not determine current version for target "${rawTarget}".`);
-      continue;
-    }
+    const directVersionPack = packs.find(
+      (p) => p.manifest.kind === "version-upgrade" && p.manifest.id === rawTarget,
+    );
 
-    const chain = findPackChain(packs, subject, currentVer, targetVersion);
-    if (chain.length === 0) {
-      throw new NewLeafError({
-        code: "E_PACK_NOT_FOUND",
-        message: `No upgrade pack path found for ${subject} from ${currentVer} to ${targetVersion}.`,
-        likelyCause: "Missing pack for this version hop or already at/above target.",
-        nextStep: "Check available packs in packs/ or run newleaf scan --format md.",
-      });
+    let subject: string;
+    let targetVersion: string;
+    let chain: LoadedPack[];
+    if (directVersionPack) {
+      subject = directVersionPack.manifest.subject;
+      targetVersion = directVersionPack.manifest.to;
+      chain = [directVersionPack];
+    } else {
+      const parsed = parseTargetSpec(rawTarget);
+      subject = parsed.subject;
+      targetVersion = parsed.targetVersion;
+      const currentVer = getCurrentSubjectVersion(scan, subject);
+      if (!currentVer) {
+        warnings.push(`Could not determine current version for target "${rawTarget}".`);
+        continue;
+      }
+
+      chain = findPackChain(packs, subject, currentVer, targetVersion);
+      if (chain.length === 0) {
+        throw new NewLeafError({
+          code: "E_PACK_NOT_FOUND",
+          message: `No upgrade pack path found for ${subject} from ${currentVer} to ${targetVersion}.`,
+          likelyCause: "Missing pack for this version hop or already at/above target.",
+          nextStep: "Check available packs in packs/ or run newleaf scan --format md.",
+        });
+      }
     }
 
     const stepRefactorTargets = buildRefactorTargetsForTarget(rawTarget, arch);

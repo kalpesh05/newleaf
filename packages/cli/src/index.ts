@@ -227,6 +227,10 @@ export function createProgram(): Command {
       "Chain JS-to-TS conversion before NestJS scaffolding when applicable",
       false,
     )
+    .option(
+      "--nest-version <version>",
+      "Target NestJS major version for express-to-nestjs (10, 11, or 12)",
+    )
     .option("--no-write", "Do not write .newleaf/plan.json")
     .action(
       async (
@@ -240,6 +244,7 @@ export function createProgram(): Command {
           offline: boolean;
           dryRunResolve: boolean;
           ts: boolean;
+          nestVersion?: string;
           write: boolean;
         },
         cmd: Command,
@@ -271,12 +276,29 @@ export function createProgram(): Command {
           }
 
           const allTargets = opts.target ? [...targets, opts.target] : targets;
+          let nestVersion: "10" | "11" | "12" | undefined;
+          if (opts.nestVersion !== undefined) {
+            if (
+              opts.nestVersion !== "10" &&
+              opts.nestVersion !== "11" &&
+              opts.nestVersion !== "12"
+            ) {
+              throw new NewLeafError({
+                code: "E_CONFIG_INVALID",
+                message: `Invalid --nest-version "${opts.nestVersion}".`,
+                likelyCause: "Unsupported NestJS major version.",
+                nextStep: "Use --nest-version 10, 11, or 12.",
+              });
+            }
+            nestVersion = opts.nestVersion;
+          }
           const plan = await runPlan({
             projectRoot,
             targets: allTargets,
             all: opts.all,
             safeMajorsOnly: opts.safeMajors,
             ts: opts.ts,
+            ...(nestVersion !== undefined ? { nestVersion } : {}),
             dryRunResolve: opts.dryRunResolve,
             scanOptions: {
               offline: opts.offline,

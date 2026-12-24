@@ -52,6 +52,73 @@ describe("M6 migration packs and HTTP replay verifier", () => {
     ]);
     expect(chainedTsNestPlan.steps[1]?.dependsOn).toEqual([chainedTsNestPlan.steps[0]?.id]);
 
+    const nest12Plan = await runPlan({
+      projectRoot: join(FIXTURES_DIR, "express-old-node"),
+      targets: ["express-to-nestjs"],
+      nestVersion: "12",
+      packDirs: [PACKS_DIR],
+      scanOptions: OFFLINE_MOCKS,
+      writePlan: false,
+    });
+    expect(nest12Plan.steps[0]?.to).toBe("nestjs-12");
+    expect(
+      nest12Plan.steps[0]?.dependencyChanges.find((d) => d.name === "@nestjs/core")?.to,
+    ).toBe("^12.0.0");
+    expect(
+      nest12Plan.steps[0]?.dependencyChanges.find((d) => d.name === "@nestjs/config")?.to,
+    ).toBe("^12.0.0");
+
+    const nest10Plan = await runPlan({
+      projectRoot: join(FIXTURES_DIR, "express-old-node"),
+      targets: ["express-to-nestjs"],
+      nestVersion: "10",
+      packDirs: [PACKS_DIR],
+      scanOptions: OFFLINE_MOCKS,
+      writePlan: false,
+    });
+    expect(nest10Plan.steps[0]?.to).toBe("nestjs-10");
+    expect(
+      nest10Plan.steps[0]?.dependencyChanges.find((d) => d.name === "@nestjs/core")?.to,
+    ).toBe("^10.0.0");
+    expect(
+      nest10Plan.steps[0]?.dependencyChanges.find((d) => d.name === "@nestjs/config")?.to,
+    ).toBe("^3.2.0");
+    expect(
+      nest10Plan.steps[0]?.dependencyChanges.find((d) => d.name === "@types/express")?.to,
+    ).toBe("^4.17.21");
+
+    const nest11To12Plan = await runPlan({
+      projectRoot: join(FIXTURES_DIR, "express-old-node"),
+      targets: ["@nestjs/core@12"],
+      packDirs: [PACKS_DIR],
+      scanResult: {
+        scannedAt: new Date().toISOString(),
+        project: {
+          root: join(FIXTURES_DIR, "express-old-node"),
+          packageManager: "npm",
+          workspaces: [],
+          nodeVersionSources: [],
+          scripts: {},
+          language: "ts",
+        },
+        dependencies: [
+          {
+            name: "@nestjs/core",
+            current: "11.0.0",
+            range: "^11.0.0",
+            latest: "12.0.0",
+            kind: "dep",
+            hasNativeBuild: false,
+          },
+        ],
+        findings: [],
+        suggestedPaths: [],
+        warnings: [],
+      },
+      writePlan: false,
+    });
+    expect(nest11To12Plan.steps.map((s) => s.packId)).toEqual(["nestjs-11-to-12"]);
+
     const reactPlan = await runPlan({
       projectRoot: join(FIXTURES_DIR, "react-17-app"),
       targets: ["react-csr-to-ssr", "react-to-nextjs"],

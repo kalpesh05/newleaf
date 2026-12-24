@@ -1,0 +1,15 @@
+[
+  {
+    "id": "nestjs12-major-alignment",
+    "title": "Align @nestjs/* packages and Node runtime for NestJS 12",
+    "severity": "high",
+    "category": "runtime",
+    "description": "NestJS 12 aligns @nestjs/core, @nestjs/common, @nestjs/platform-express, @nestjs/testing, and @nestjs/config on v12.",
+    "detect": [],
+    "autoFix": null,
+    "manualSteps": [
+      "Verify custom middleware, guards, and @nestjs/config / @nestjs/swagger peer versions after upgrading to v12."
+    ],
+    "sources": ["https://docs.nestjs.com/migration-guide"]
+  }
+]
