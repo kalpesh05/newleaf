@@ -113,6 +113,132 @@ function routePathToAppDir(routePath, dynamicSlugByParent) {
   return outSegs.join("/");
 }
 
+function findJsxOpenTagEnd(source, openStart) {
+  let i = openStart;
+  let braceDepth = 0;
+  let quote = null;
+  while (i < source.length) {
+    const ch = source[i];
+    if (quote) {
+      if (ch === "\\") {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "{") {
+      braceDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === "}") {
+      if (braceDepth > 0) braceDepth -= 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ">" && braceDepth === 0) {
+      return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function findMatchingBrace(source, openBraceIdx) {
+  let i = openBraceIdx + 1;
+  let depth = 1;
+  let quote = null;
+  while (i < source.length) {
+    const ch = source[i];
+    if (quote) {
+      if (ch === "\\") {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function rewriteNavLinkClassNameCallbacks(attrs) {
+  const re = /\bclassName\s*=\s*\{/g;
+  let out = "";
+  let cursor = 0;
+  let m;
+  while ((m = re.exec(attrs)) !== null) {
+    const openBrace = m.index + m[0].length - 1;
+    const closeBrace = findMatchingBrace(attrs, openBrace);
+    if (closeBrace === -1) continue;
+    const inner = attrs.slice(openBrace + 1, closeBrace).trim();
+    const arrowMatch =
+      /^(?:\(\s*\{\s*([^}]+)\s*\}\s*\)|([A-Za-z_$][A-Za-z0-9_$]*))\s*=>\s*([\s\S]+)$/.exec(inner);
+    if (!arrowMatch) continue;
+    const destructured = arrowMatch[1];
+    const singleParam = arrowMatch[2];
+    const body = arrowMatch[3].trim();
+    let decls = "";
+    if (destructured) {
+      const names = destructured
+        .split(",")
+        .map((s) => s.trim().split(":")[0].split("=")[0].trim())
+        .filter((n) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(n));
+      decls = names.map((n) => `const ${n} = false;`).join(" ");
+    } else if (singleParam) {
+      decls = `const ${singleParam} = { isActive: false, isPending: false };`;
+    }
+    const iifeBody = body.startsWith("{")
+      ? `${decls} ${body.slice(1, -1).trim()}`
+      : `${decls} return (${body});`;
+    out += attrs.slice(cursor, m.index) + `className={(() => { ${iifeBody} })()}`;
+    cursor = closeBrace + 1;
+    re.lastIndex = cursor;
+  }
+  return out + attrs.slice(cursor);
+}
+
+function rewriteNavLinkTags(source) {
+  let out = "";
+  let cursor = 0;
+  const tagRe = /<NavLink(?=[\s>/])/g;
+  let m;
+  while ((m = tagRe.exec(source)) !== null) {
+    const tagEnd = findJsxOpenTagEnd(source, m.index + "<NavLink".length);
+    if (tagEnd === -1) continue;
+    let attrs = source.slice(m.index + "<NavLink".length, tagEnd);
+    attrs = attrs
+      .replace(/\bto=/g, "href=")
+      .replace(/\s+activeClassName=(?:"[^"]*"|'[^']*'|\{[^}]*\})/g, "")
+      .replace(/\s+activeStyle=\{[^}]*\}/g, "")
+      .replace(/\s+(?:exact|end)(?=\s|$|\/)/g, "");
+    attrs = rewriteNavLinkClassNameCallbacks(attrs);
+    out += source.slice(cursor, m.index) + `<Link${attrs}>`;
+    cursor = tagEnd + 1;
+    tagRe.lastIndex = cursor;
+  }
+  return (out + source.slice(cursor)).replace(/<\/NavLink>/g, "</Link>");
+}
+
 const ROUTER_COMPAT_SPECIFIERS = new Set(["useNavigate", "useLocation", "useHistory", "Navigate"]);
 const NEXT_NAV_DIRECT_SPECIFIERS = new Set(["useParams", "useSearchParams"]);
 
@@ -167,15 +293,7 @@ function rewriteRouterLinks(source, compatImportPath) {
       },
     );
     if (rewroteNavLink) {
-      out = out.replace(/<NavLink(\b[^>]*?)>/g, (m, attrs) => {
-        const cleaned = attrs
-          .replace(/\bto=/g, "href=")
-          .replace(/\s+activeClassName=(?:"[^"]*"|'[^']*'|\{[^}]*\})/g, "")
-          .replace(/\s+activeStyle=\{[^}]*\}/g, "")
-          .replace(/\s+exact(?=\s|>|\/)/g, "");
-        return `<Link${cleaned}>`;
-      });
-      out = out.replace(/<\/NavLink>/g, "</Link>");
+      out = rewriteNavLinkTags(out);
     }
     if (/import\s+Link\s+from\s+["']next\/link["'];/.test(out)) {
       out = out.replace(/<Link(\s+[^>]*?)\bto=/g, "<Link$1href=");
@@ -844,6 +962,8 @@ if (remainingRouterFiles === 0) {
         .replace(/import\s*\{\s*useEffect,\s*useState\s*\}\s*from\s*["']react["'];?\n?/g, "")
         .replace(/import\s*\{\s*BrowserRouter\s*\}\s*from\s*["']react-router-dom["'];?\n?/g, "")
         .replace(/  const \[mounted, setMounted\] = useState\(false\);\n  useEffect\(\(\) => \{\n    setMounted\(true\);\n  \}, \[\]\);\n/g, "")
+        .replace(/return\s+\{mounted \? <BrowserRouter>\{children\}<\/BrowserRouter> : (?:null|children)\}/g, "return <>{children}</>")
+        .replace(/return\s+\(mounted \? <BrowserRouter>\{children\}<\/BrowserRouter> : (?:null|children)\)/g, "return <>{children}</>")
         .replace(/\{mounted \? <BrowserRouter>\{children\}<\/BrowserRouter> : (?:null|children)\}/g, "{children}")
         .replace(/\(mounted \? <BrowserRouter>\{children\}<\/BrowserRouter> : (?:null|children)\)/g, "{children}");
       await writeFile(provPath, provSrc, "utf8");

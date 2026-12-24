@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { access, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
@@ -308,11 +308,17 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
 
   const currentBranch = await getCurrentBranch(root, options.logger);
   const initialDepsSnapshot = await readPackageDepsSnapshot(root);
+  const hasUnreconciledBaseline = Boolean(
+    options.skipInstall &&
+    (step.dependencyChanges.length > 0 ||
+      !existsSync(join(root, "node_modules")) ||
+      Object.keys(state.steps).length > 0),
+  );
   const baseline = await runVerifiers({
     project: context,
     stepId: `${step.id}-baseline`,
     config: config.verify,
-    ...(options.skipInstall && step.dependencyChanges.length > 0
+    ...(hasUnreconciledBaseline
       ? {
           skipVerifiers: RUNTIME_VERIFIERS_REQUIRING_INSTALL,
           skipReason: SKIP_INSTALL_REASON,
@@ -359,10 +365,16 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
 
   const preTransformDepsSnapshot = await readPackageDepsSnapshot(root);
   const transformEnv = buildTransformEnv(options.safeguard, options.ts);
+  const handoffNotes: string[] = [];
   for (const transform of step.transforms) {
     const actionKey = `transform:${transform.id}`;
     if (progress.completedActions.includes(actionKey)) continue;
-    await runTransform(root, step, transform, options.logger, transformEnv);
+    const transformRes = await runTransform(root, step, transform, options.logger, transformEnv);
+    for (const note of transformRes.notes) {
+      if (note.includes("[newleaf-handoff]") && !handoffNotes.includes(note)) {
+        handoffNotes.push(note);
+      }
+    }
     const transformGate = await runRefactorGate(root, undefined, options.logger);
     if (!transformGate.ok) {
       for (const issue of transformGate.syntaxIssues) {
@@ -441,6 +453,8 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
   const hasUnreconciledDeps = Boolean(
     options.skipInstall &&
     (step.dependencyChanges.length > 0 ||
+      !existsSync(join(root, "node_modules")) ||
+      Object.keys(state.steps).length > 0 ||
       (initialDepsSnapshot !== "" &&
         finalDepsSnapshot !== "" &&
         initialDepsSnapshot !== finalDepsSnapshot)),
@@ -509,10 +523,11 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
     );
   }
 
+  const finalUnresolved = [...new Set([...unresolved, ...handoffNotes])];
   const finalStatus: StepResult["status"] = regressions.length === 0 ? "success" : "partial";
   progress.status = finalStatus;
   progress.repairAttempts = repairAttempts;
-  progress.unresolved = unresolved;
+  progress.unresolved = finalUnresolved;
   progress.verify = verifyResults;
   await saveApplyState(root, state);
 
@@ -523,7 +538,7 @@ export async function runApply(options: RunApplyOptions): Promise<StepResult> {
     commits: progress.commits,
     verify: verifyResults,
     repairAttempts,
-    unresolved,
+    unresolved: finalUnresolved,
   };
 }
 

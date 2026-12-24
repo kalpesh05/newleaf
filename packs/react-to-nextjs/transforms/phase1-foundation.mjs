@@ -64,6 +64,18 @@ if (pkg && typeof pkg === "object") {
     pkg.dependencies = deps;
     changed = true;
   }
+  const reactMajorMatch = /(\d+)/.exec(String(deps.react ?? ""));
+  if (reactMajorMatch?.[1] && Number(reactMajorMatch[1]) < 18) {
+    deps.react = "^18.3.1";
+    pkg.dependencies = deps;
+    changed = true;
+  }
+  const reactDomMajorMatch = /(\d+)/.exec(String(deps["react-dom"] ?? ""));
+  if (reactDomMajorMatch?.[1] && Number(reactDomMajorMatch[1]) < 18) {
+    deps["react-dom"] = "^18.3.1";
+    pkg.dependencies = deps;
+    changed = true;
+  }
   if (useSafeguard && !deps["react-safeguard"]) {
     deps["react-safeguard"] = "^1.3.0";
     pkg.dependencies = deps;
@@ -73,7 +85,8 @@ if (pkg && typeof pkg === "object") {
     pkg.devDependencies && typeof pkg.devDependencies === "object" ? pkg.devDependencies : {};
   if (useTs) {
     const reactMajor19 = String(deps.react ?? "").includes("19");
-    if (!devDeps.typescript) {
+    const tsMajorMatch = /(\d+)/.exec(String(devDeps.typescript ?? deps.typescript ?? ""));
+    if (!devDeps.typescript || (tsMajorMatch?.[1] && Number(tsMajorMatch[1]) < 5)) {
       devDeps.typescript = "^5.7.3";
       changed = true;
     }

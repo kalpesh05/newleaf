@@ -402,6 +402,14 @@ const mdLines = [
         "- Legacy `.babelrc` detected: remove or migrate custom Babel plugins to `next.config.*` to enable Next.js SWC compiler for faster builds.",
       ]
     : []),
+  ...((await exists(join(projectRoot, "src", "pages"))) &&
+  (await exists(join(projectRoot, "app"))) &&
+  !(await exists(join(projectRoot, "src", "pages", "_app.tsx"))) &&
+  !(await exists(join(projectRoot, "src", "pages", "_app.js")))
+    ? [
+        "- **Action needed (`src/pages/` collision):** Next.js 15.5 treats `src/pages/` as a Pages Router directory and infers `src/app/` during `next build` typegen. Rename `src/pages/` (e.g. to `src/views/`) and update imports, or move `app/` into `src/app/`.",
+      ]
+    : []),
   "",
 ];
 
@@ -416,6 +424,17 @@ await writeFile(
   `${mdLines.join("\n")}\n`,
   "utf8",
 );
+
+if (
+  (await exists(join(projectRoot, "src", "pages"))) &&
+  (await exists(join(projectRoot, "app"))) &&
+  !(await exists(join(projectRoot, "src", "pages", "_app.tsx"))) &&
+  !(await exists(join(projectRoot, "src", "pages", "_app.js")))
+) {
+  console.log(
+    "[newleaf-handoff] src/pages/ collides with root app/ in Next.js 15.5 typegen — rename src/pages/ to src/views/ (and update imports) or move app/ into src/app/.",
+  );
+}
 
 // Auto-configure images.remotePatterns and compiler.styledComponents in next.config.mjs when detected
 const nextConfigMjsPath = join(projectRoot, "next.config.mjs");

@@ -96,6 +96,7 @@ export const PackRulesSchema = z
           minForTarget: z.string().min(1).optional(),
           to: z.string().min(1).optional(),
           onlyIf: z.enum(["typescript", "javascript"]).optional(),
+          section: z.enum(["dependencies", "devDependencies"]).optional(),
           reason: z.string().min(1),
         }),
       )

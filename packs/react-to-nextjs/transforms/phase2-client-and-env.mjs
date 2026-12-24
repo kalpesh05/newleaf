@@ -34,7 +34,7 @@ async function walk(dir) {
 }
 
 const CLIENT_SIGNALS =
-  /\b(?:useState|useEffect|useLayoutEffect|useRef|useContext|useReducer|useMemo|useCallback|useImperativeHandle|useTransition|useDeferredValue|useId|useNavigate|useRouter|usePathname|useSearchParams|useSelector|useDispatch|createContext|createRef|connect\(|window\.|document\.|localStorage\.|sessionStorage\.|navigator\.)|extends\s+(?:React\.)?(?:Component|PureComponent)\b|\bon(?:Click|Change|Submit|KeyDown|KeyUp|MouseEnter|MouseLeave|Focus|Blur)=\s*\{/;
+  /\b(?:useState|useEffect|useLayoutEffect|useRef|useContext|useReducer|useMemo|useCallback|useImperativeHandle|useTransition|useDeferredValue|useId|useNavigate|useRouter|usePathname|useSearchParams|useSelector|useDispatch|useHistory|useLocation|useParams|withRouter|BrowserRouter|HashRouter|MemoryRouter|createContext|createRef|connect\(|window\.|document\.|localStorage\.|sessionStorage\.|navigator\.)|extends\s+(?:React\.)?(?:Component|PureComponent)\b|\bon(?:Click|Change|Submit|KeyDown|KeyUp|MouseEnter|MouseLeave|Focus|Blur)=\s*\{/;
 
 function hasFileIgnoreDirective(source) {
   for (const line of source.split(/\r?\n/)) {
@@ -196,6 +196,9 @@ function fixPreExistingJsxAndImports(source, relPath) {
   );
   out = fixedRequireAssets;
 
+  // Annotate untyped React.forwardRef(...) / forwardRef(...) calls so props/ref do not infer as {}/unknown
+  out = out.replace(/\b((?:React\.)?forwardRef)\s*\(/g, "$1<any, any>(");
+
   return out;
 }
 
@@ -309,6 +312,9 @@ function transformClientAndEnv(source, relPath = "", externalGlobals = []) {
   if (!hasUseClient && CLIENT_SIGNALS.test(out)) {
     out = `"use client";\n\n${out}`;
   }
+
+  // Annotate untyped React.forwardRef(...) / forwardRef(...) calls so props/ref do not infer as {}/unknown
+  out = out.replace(/\b((?:React\.)?forwardRef)\s*\(/g, "$1<any, any>(");
 
   return out;
 }
@@ -1544,6 +1550,9 @@ function enhanceTypeScriptSource(source, relPath) {
     }
     out = out.replace(/<Tab\.Pane\b/g, "<TabPane").replace(/<\/Tab\.Pane>/g, "</TabPane>");
   }
+
+  // Annotate untyped React.forwardRef(...) / forwardRef(...) calls so props/ref do not infer as {}/unknown
+  out = out.replace(/\b((?:React\.)?forwardRef)\s*\(/g, "$1<any, any>(");
 
   return out;
 }

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import semver from "semver";
 import { z } from "zod";
 import { NewLeafError } from "../errors.js";
 import type { PackageJson } from "../project/detect.js";
@@ -262,10 +263,40 @@ function parseYarnLock(rawText: string, pkg: PackageJson): DependencyInfo[] {
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+function synthesizeDepsFromPackageJson(pkg: PackageJson): DependencyInfo[] {
+  const byName = new Map<string, DependencyInfo>();
+  const sections: Array<[Record<string, string> | undefined, DependencyInfo["kind"]]> = [
+    [pkg.dependencies, "dep"],
+    [pkg.devDependencies, "dev"],
+    [pkg.peerDependencies, "peer"],
+    [pkg.optionalDependencies, "optional"],
+  ];
+
+  for (const [record, kind] of sections) {
+    if (!record) continue;
+    for (const [name, range] of Object.entries(record)) {
+      if (byName.has(name)) continue;
+      const coerced = semver.coerce(range);
+      const current = coerced ? coerced.version : range.replace(/^[\^~>=<\s]+/, "") || "0.0.0";
+      byName.set(name, {
+        name,
+        current,
+        range,
+        latest: current,
+        kind,
+        hasNativeBuild: NATIVE_DEP_MARKERS.has(name),
+      });
+    }
+  }
+
+  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export async function parseLockfile(
   projectRoot: string,
   packageManager: "npm" | "yarn" | "pnpm",
   pkg: PackageJson,
+  options?: { allowMissingLockfile?: boolean },
 ): Promise<DependencyInfo[]> {
   const fileName =
     packageManager === "pnpm"
@@ -279,6 +310,9 @@ export async function parseLockfile(
   try {
     rawText = await readFile(lockPath, "utf8");
   } catch (error) {
+    if (options?.allowMissingLockfile) {
+      return synthesizeDepsFromPackageJson(pkg);
+    }
     throw new NewLeafError({
       code: "E_NO_LOCKFILE",
       message: `No lockfile found at ${lockPath}`,

@@ -288,4 +288,28 @@ describe("newleaf scan engine", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("synthesizes dependencies from package.json when allowMissingLockfile is true", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-nolock-fallback-"));
+    try {
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "no-lock-fallback",
+          version: "1.0.0",
+          dependencies: { react: "^17.0.2" },
+          devDependencies: { typescript: "^4.9.5" },
+        }),
+      );
+      const result = await runScan({
+        projectRoot: dir,
+        offline: true,
+        allowMissingLockfile: true,
+      });
+      expect(result.dependencies.find((d) => d.name === "react")?.current).toBe("17.0.2");
+      expect(result.dependencies.find((d) => d.name === "typescript")?.kind).toBe("dev");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

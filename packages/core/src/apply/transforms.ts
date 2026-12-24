@@ -177,12 +177,17 @@ export async function runTransform(
       ...(env !== undefined ? { env } : {}),
       ...(logger !== undefined ? { logger } : {}),
     });
+    const handoffLines = res.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("[newleaf-handoff]"));
     return {
       changedFiles: [],
       notes: [
         res.exitCode === 0
           ? `Ran ${transform.type} transform ${transform.id}`
           : `Transform ${transform.id} exited with ${String(res.exitCode)}`,
+        ...handoffLines,
       ],
     };
   }

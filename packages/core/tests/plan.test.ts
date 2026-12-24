@@ -3714,4 +3714,93 @@ describe("planner", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("resolves version-upgrade packs directly by pack ID (e.g. next-14-to-15) even without a lockfile", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-pack-id-"));
+    try {
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "next-14-app",
+          version: "1.0.0",
+          dependencies: { next: "^14.2.0" },
+        }),
+      );
+      const plan = await runPlan({
+        projectRoot: dir,
+        targets: ["next-14-to-15"],
+        packDirs: [PACKS_DIR],
+        scanOptions: OFFLINE_MOCKS,
+      });
+      expect(plan.steps).toHaveLength(1);
+      expect(plan.steps[0]?.packId).toBe("next-14-to-15");
+      expect(plan.steps[0]?.transforms.map((t) => t.id)).toContain("async-request-apis");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rewrites NavLink end prop and className={({ isActive }) => ...} callback for next/link", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-navlink-cb-"));
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "navlink-cb", version: "1.0.0", dependencies: { react: "^18.2.0" } }),
+      );
+      await writeFile(
+        join(dir, "src", "Sidebar.tsx"),
+        [
+          'import { NavLink } from "react-router-dom";',
+          "export function Sidebar() {",
+          '  return <NavLink end to="/dash" className={({ isActive }) => "nav " + (isActive ? "on" : "off")}>Dash</NavLink>;',
+          "}",
+        ].join("\n"),
+      );
+      const res = await runCommand(
+        "node",
+        [join(PACKS_DIR, "react-to-nextjs", "transforms", "phase3-routes-and-nav.mjs"), dir],
+        { cwd: dir },
+      );
+      expect(res.exitCode).toBe(0);
+      const after = await readFile(join(dir, "src", "Sidebar.tsx"), "utf8");
+      expect(after).toContain('import Link from "next/link";');
+      expect(after).toContain('href="/dash"');
+      expect(after).not.toMatch(/\bend\b/);
+      expect(after).not.toContain("({ isActive }) =>");
+      expect(after).toContain("const isActive = false;");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("annotates untyped React.forwardRef calls with <any, any> in --ts mode", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "newleaf-forwardref-ts-"));
+    try {
+      await mkdir(join(dir, "src"), { recursive: true });
+      await writeFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "fwd-ref", version: "1.0.0", dependencies: { react: "^19.0.0" } }),
+      );
+      await writeFile(
+        join(dir, "src", "Popover.jsx"),
+        [
+          'import * as React from "react";',
+          'export const PopoverContent = React.forwardRef(({ className, align = "center", ...props }, ref) => (',
+          '  <div ref={ref} data-align={align} className={className} {...props} />',
+          "));",
+        ].join("\n"),
+      );
+      const res = await runCommand(
+        "node",
+        [join(PACKS_DIR, "react-to-nextjs", "transforms", "phase2-client-and-env.mjs"), dir],
+        { cwd: dir, env: { ...process.env, NEWLEAF_TS: "1" } },
+      );
+      expect(res.exitCode).toBe(0);
+      const after = await readFile(join(dir, "src", "Popover.tsx"), "utf8");
+      expect(after).toContain("React.forwardRef<any, any>(");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

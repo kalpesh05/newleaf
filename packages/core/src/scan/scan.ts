@@ -15,6 +15,7 @@ export interface RunScanOptions {
   projectRoot: string;
   config?: NewLeafConfig;
   offline?: boolean;
+  allowMissingLockfile?: boolean;
   registryClient?: RegistryClient;
   osvClient?: OsvClient;
   eolClient?: EndOfLifeClient;
@@ -36,7 +37,11 @@ export async function runScan(options: RunScanOptions): Promise<ScanResult> {
   progress?.("Detecting project and lockfile...");
   await ensureNewLeafGitignored(options.projectRoot);
   const { context, packageJson, stacks } = await detectProject(options.projectRoot);
-  const baseDeps = await parseLockfile(context.root, context.packageManager, packageJson);
+  const baseDeps = await parseLockfile(context.root, context.packageManager, packageJson, {
+    ...(options.allowMissingLockfile !== undefined
+      ? { allowMissingLockfile: options.allowMissingLockfile }
+      : {}),
+  });
 
   progress?.(`Scanning ${String(baseDeps.length)} packages (OSV, EOL, npm registry)...`);
   let completedMeta = 0;
