@@ -98,6 +98,75 @@ describe("Sprint 2 target: --target vite (cra-to-vite AST)", () => {
     const html = await readFile(join(root, "index.html"), "utf8");
     expect(html).toContain('<script type="module" src="/src/index.jsx"></script>');
   });
+
+  it("migrates SVGR ReactComponent imports, NODE_ENV/PUBLIC_URL, .env files, proxy/homepage, and vite-env.d.ts", async () => {
+    const root = await makeTempProject({
+      "package.json": JSON.stringify({
+        name: "cra-full-app",
+        homepage: "https://example.com/portal",
+        proxy: "http://localhost:5000",
+        dependencies: { react: "^18.3.1", "react-scripts": "5.0.1" },
+        scripts: { start: "react-scripts start", build: "react-scripts build" },
+      }),
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: {
+          baseUrl: ".",
+          paths: { "@/*": ["src/*"] },
+        },
+      }),
+      ".env": "REACT_APP_API_URL=https://api.example.com\nPORT=3000\n",
+      ".env.local": "# local secret\nREACT_APP_TOKEN=abc\n",
+      "public/index.html": '<html><body><div id="root"></div></body></html>\n',
+      "src/App.tsx": [
+        "import { ReactComponent as BrandLogo } from './logo.svg';",
+        "const isProd = process.env.NODE_ENV === 'production';",
+        "const mode = process.env.NODE_ENV;",
+        "const asset = `${process.env.PUBLIC_URL}/icon.png`;",
+        "const key = process.env['REACT_APP_KEY'];",
+        "export function App() { return <BrandLogo data-prod={isProd} data-mode={mode} data-asset={asset} data-key={key} />; }",
+      ].join("\n"),
+    });
+
+    const scriptPath = join(PACKS_DIR, "cra-to-vite/transforms/cra-to-vite.mjs");
+    const res = await runCommand(process.execPath, [scriptPath, root], {
+      cwd: root,
+      throwOnNonZero: true,
+    });
+    expect(res.exitCode).toBe(0);
+
+    const appTsx = await readFile(join(root, "src/App.tsx"), "utf8");
+    expect(appTsx).toContain('import BrandLogo from "./logo.svg?react";');
+    expect(appTsx).toContain("import.meta.env.PROD");
+    expect(appTsx).toContain("import.meta.env.MODE");
+    expect(appTsx).toContain('""');
+    expect(appTsx).toContain("import.meta.env.VITE_KEY");
+
+    const env = await readFile(join(root, ".env"), "utf8");
+    expect(env).toContain("VITE_API_URL=https://api.example.com");
+    expect(env).toContain("PORT=3000");
+
+    const envLocal = await readFile(join(root, ".env.local"), "utf8");
+    expect(envLocal).toContain("VITE_TOKEN=abc");
+
+    const viteConfig = await readFile(join(root, "vite.config.ts"), "utf8");
+    expect(viteConfig).toContain("fileURLToPath(import.meta.url)");
+    expect(viteConfig).toContain("svgr()");
+    expect(viteConfig).toContain('base: "/portal/"');
+    expect(viteConfig).toContain('target: "http://localhost:5000"');
+
+    const viteEnv = await readFile(join(root, "src/vite-env.d.ts"), "utf8");
+    expect(viteEnv).toContain('/// <reference types="vite/client" />');
+    expect(viteEnv).toContain('/// <reference types="vite-plugin-svgr/client" />');
+
+    const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as {
+      dependencies: Record<string, string>;
+      devDependencies: Record<string, string>;
+    };
+    expect(pkg.dependencies["react-scripts"]).toBeUndefined();
+    expect(pkg.devDependencies.vite).toBeDefined();
+    expect(pkg.devDependencies["@vitejs/plugin-react"]).toBeDefined();
+    expect(pkg.devDependencies["vite-plugin-svgr"]).toBeDefined();
+  });
 });
 
 describe("Sprint 2 target: --target react19 (react-18-to-19 AST)", () => {
