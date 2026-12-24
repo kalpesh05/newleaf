@@ -36,6 +36,15 @@ Measured offline with `--skip-install --ts` on a 38-file legacy CRA + Redux + Re
 | `apply_all` (`--out-dir`)    | All 4 steps (`s1`–`s4`) applied, 0 unresolved items       | **1,058 ms**    |
 | **Total deterministic pass** | **Original repo untouched; Next.js + TS workspace ready** | **~1.2 s**      |
 
+And migrating the same repo with **`cra-to-vite`** (`--offline --skip-install`):
+
+| Stage                        | Result                                                         | Wall-Clock Time |
+| ---------------------------- | -------------------------------------------------------------- | --------------- |
+| `analyze`                    | 38 files scanned, `react-scripts` detected                     | **284 ms**      |
+| `plan` (`cra-to-vite`)       | 1 ordered migration step (`s1`)                                | **258 ms**      |
+| `apply` (`--out-dir`)        | `s1` applied, 0 unresolved items; `vite build` passes in 314ms | **747 ms**      |
+| **Total deterministic pass** | **Original repo untouched; Vite 6 production build passes**    | **~1.3 s**      |
+
 ---
 
 ## How NewLeaf Works
