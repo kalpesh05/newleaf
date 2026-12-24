@@ -230,3 +230,47 @@ describe("Sprint 2 target: --target router-v6 (react-router-v5-to-v6 AST)", () =
     expect(ignored).toContain("<Switch><Redirect to='/' /></Switch>");
   });
 });
+
+describe("Sprint 2 target: --target next15 (next-14-to-15 AST)", () => {
+  it("passes runPackTest with idempotency for next-14-to-15", async () => {
+    const res = await runPackTest(join(PACKS_DIR, "next-14-to-15"));
+    expect(res.passed).toBe(true);
+    expect(res.idempotent).toBe(true);
+  });
+
+  it("marks enclosing functions async for cookies/headers/draftMode, wraps params/searchParams in Promise<>, and respects @migrate-ignore", async () => {
+    const root = await makeTempProject({
+      "app/posts/[id]/page.tsx": [
+        'import { cookies, draftMode } from "next/headers";',
+        "interface PageProps { params: { id: string }; searchParams: { q?: string } }",
+        "export default function PostPage({ params, searchParams }: PageProps) {",
+        "  const { id } = params;",
+        "  const { q } = searchParams;",
+        "  const store = cookies();",
+        "  const draft = draftMode();",
+        "  return <div>{id}:{q}:{String(Boolean(store && draft))}</div>;",
+        "}",
+      ].join("\n"),
+      "app/ignored/page.tsx": [
+        "// @migrate-ignore",
+        'import { headers } from "next/headers";',
+        "export default function Ignored() { return headers(); }",
+      ].join("\n"),
+    });
+
+    const scriptPath = join(PACKS_DIR, "next-14-to-15/transforms/async-request-apis.mjs");
+    await runCommand(process.execPath, [scriptPath, root], { cwd: root, throwOnNonZero: true });
+
+    const page = await readFile(join(root, "app/posts/[id]/page.tsx"), "utf8");
+    expect(page).toContain("params: Promise<{ id: string }>");
+    expect(page).toContain("searchParams: Promise<{ q?: string }>");
+    expect(page).toContain("export default async function PostPage(");
+    expect(page).toContain("const { id } = await params;");
+    expect(page).toContain("const { q } = await searchParams;");
+    expect(page).toContain("const store = await cookies();");
+    expect(page).toContain("const draft = await draftMode();");
+
+    const ignored = await readFile(join(root, "app/ignored/page.tsx"), "utf8");
+    expect(ignored).toContain("return headers();");
+  });
+});
