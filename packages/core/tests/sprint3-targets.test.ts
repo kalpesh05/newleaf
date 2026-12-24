@@ -73,6 +73,79 @@ describe("Sprint 3 target: --target vitest (enzyme-to-vitest AST)", () => {
     expect(ignored).toContain('import { shallow } from "enzyme";');
     expect(ignored).toContain("jest.fn()");
   });
+
+  it("removes Enzyme adapters, rewrites find/text/html/debug & jest.requireActual, updates package.json, and scaffolds vitest.config.ts", async () => {
+    const root = await makeTempProject({
+      "package.json": JSON.stringify({
+        name: "enzyme-app",
+        devDependencies: {
+          enzyme: "^3.11.0",
+          "enzyme-adapter-react-16": "^1.15.6",
+          jest: "^27.5.1",
+        },
+        scripts: {
+          test: "jest --watchAll=false",
+        },
+      }),
+      "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true } }),
+      "src/setupTests.ts": [
+        'import Enzyme from "enzyme";',
+        'import Adapter from "enzyme-adapter-react-16";',
+        "Enzyme.configure({ adapter: new Adapter() });",
+      ].join("\n"),
+      "src/Panel.test.tsx": [
+        'import { describe, it, expect } from "@jest/globals";',
+        'import { shallow } from "enzyme";',
+        "const mod = jest.requireActual('./api');",
+        "describe('Panel', () => {",
+        "  it('renders', () => {",
+        "    const w = shallow(<div />);",
+        "    const btn = w.find('[data-testid=\"save\"]');",
+        "    const err = w.find('.error');",
+        "    expect(w.text()).toContain('ok');",
+        "    expect(w.html()).toContain('div');",
+        "    w.debug();",
+        "    expect(btn).toBeTruthy();",
+        "    expect(err).toBeNull();",
+        "  });",
+        "});",
+      ].join("\n"),
+    });
+
+    const scriptPath = join(PACKS_DIR, "enzyme-to-vitest/transforms/vitest.mjs");
+    await runCommand(process.execPath, [scriptPath, root], { cwd: root, throwOnNonZero: true });
+
+    const setup = await readFile(join(root, "src/setupTests.ts"), "utf8");
+    expect(setup).not.toContain("enzyme-adapter-react-16");
+    expect(setup).not.toContain("Enzyme.configure");
+
+    const panel = await readFile(join(root, "src/Panel.test.tsx"), "utf8");
+    expect(panel).toContain('import { vi } from "vitest";');
+    expect(panel).toContain('import { describe, it, expect } from "vitest";');
+    expect(panel).toContain('import { render, screen } from "@testing-library/react";');
+    expect(panel).toContain("vi.importActual('./api')");
+    expect(panel).toContain('screen.getByTestId("save")');
+    expect(panel).toContain('w.container.querySelector(".error")');
+    expect(panel).toContain('(w.container.textContent ?? "")');
+    expect(panel).toContain("w.container.innerHTML");
+    expect(panel).toContain("screen.debug()");
+
+    const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as {
+      devDependencies: Record<string, string>;
+      scripts: Record<string, string>;
+    };
+    expect(pkg.devDependencies.enzyme).toBeUndefined();
+    expect(pkg.devDependencies["enzyme-adapter-react-16"]).toBeUndefined();
+    expect(pkg.devDependencies.vitest).toBeDefined();
+    expect(pkg.devDependencies["@testing-library/react"]).toBeDefined();
+    expect(pkg.scripts.test).toBe("vitest run");
+    expect(pkg.scripts["test:watch"]).toBe("vitest");
+
+    const vitestConfig = await readFile(join(root, "vitest.config.ts"), "utf8");
+    expect(vitestConfig).toContain('environment: "jsdom"');
+    expect(vitestConfig).toContain("globals: true");
+    expect(vitestConfig).toContain('setupFiles: ["./src/setupTests.ts"]');
+  });
 });
 
 describe("Sprint 3 target: --target state (redux-to-rtk AST)", () => {
