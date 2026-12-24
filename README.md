@@ -96,8 +96,8 @@ npm start
 ```bash
 cd /path/to/your-express-app
 
-# 1. Plan JS -> TS + NestJS migration
-npx --yes --prefer-online @kalpesh05/newleaf@latest plan --target express-to-nestjs --ts
+# 1. Plan JS -> TS + NestJS migration (optional: --nest-version 10 | 11 | 12, default 11)
+npx --yes --prefer-online @kalpesh05/newleaf@latest plan --target express-to-nestjs --ts --nest-version 12
 
 # 2. Apply into a fresh directory (leaves original repo untouched)
 npx --yes --prefer-online @kalpesh05/newleaf@latest apply --all --ts --out-dir ../my-app-nest
@@ -160,7 +160,7 @@ npx @kalpesh05/newleaf verify
 
 - **Framework & Architecture Migrations:** `react-to-nextjs`, `cra-to-vite`, `react-csr-to-ssr`, `express-to-nestjs`, `express-js-to-ts`
 - **React Ecosystem:** `react-16-to-17`, `react-17-to-18`, `react-18-to-19`, `react-router-v5-to-v6`, `redux-to-rtk`, `fetch-to-tanstack-query`, `proptypes-to-ts`, `css-in-js-to-tailwind`, `enzyme-to-vitest`
-- **Next.js / Express / NestJS / Node.js:** `next-13-to-14`, `next-14-to-15`, `next-15-to-16`, `express-4-to-5`, `nestjs-8-to-9`, `nestjs-9-to-10`, `nestjs-10-to-11`, `node-14-to-16`, `node-16-to-18`, `node-18-to-20`, `node-20-to-22`, `node-22-to-24`
+- **Next.js / Express / NestJS / Node.js:** `next-13-to-14`, `next-14-to-15`, `next-15-to-16`, `express-4-to-5`, `nestjs-8-to-9`, `nestjs-9-to-10`, `nestjs-10-to-11`, `nestjs-11-to-12`, `node-14-to-16`, `node-16-to-18`, `node-18-to-20`, `node-20-to-22`, `node-22-to-24`
 
 ---
 

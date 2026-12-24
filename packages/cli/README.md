@@ -24,8 +24,8 @@ npm start
 ## Quickstart: Migrate Node/Express → TypeScript & NestJS
 
 ```bash
-# 1. Plan & apply JS -> TS + NestJS (no AI key needed)
-npx --yes --prefer-online @kalpesh05/newleaf@latest plan --target express-to-nestjs --ts
+# 1. Plan & apply JS -> TS + NestJS (no AI key needed; optional: --nest-version 10 | 11 | 12, default 11)
+npx --yes --prefer-online @kalpesh05/newleaf@latest plan --target express-to-nestjs --ts --nest-version 12
 npx --yes --prefer-online @kalpesh05/newleaf@latest apply --all --ts --out-dir ../my-app-nest
 
 cd ../my-app-nest
